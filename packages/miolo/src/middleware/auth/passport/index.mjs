@@ -197,18 +197,33 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
   async function _ensure_ctx_user(ctx, next) {
     try {
       if (ctx.session.authenticated) {
-        ctx.session.user = ctx.state.user
+        if (!ctx.state.user) {
+          ctx.miolo.logger.debug(
+            `[auth][passport] _ensure_ctx_user() - stale session detected (sessionId ${ctx.sessionId}), clearing`
+          )
+          ctx.session.user = undefined
+          ctx.session.authenticated = false
+          ctx.session.auth_method = undefined
+          ctx.sessionId = undefined
+          ctx.cookies.set(browser_session_cookie_key, null, browser_session_cookie_options)
+          if (typeof ctx.logout === "function") {
+            await ctx.logout()
+          }
+          ctx.session = null
+        } else {
+          ctx.session.user = ctx.state.user
 
-        if (!ctx.cookies.get(browser_session_cookie_key)) {
-          ctx.cookies.set(browser_session_cookie_key, "1", browser_session_cookie_options)
+          if (!ctx.cookies.get(browser_session_cookie_key)) {
+            ctx.cookies.set(browser_session_cookie_key, "1", browser_session_cookie_options)
 
-          if (after_session_cookie_callback) {
-            try {
-              await after_session_cookie_callback(ctx)
-            } catch (error) {
-              ctx.miolo.logger.error(
-                `[auth][passport] Error after_session_cookie_callback: ${error}`
-              )
+            if (after_session_cookie_callback) {
+              try {
+                await after_session_cookie_callback(ctx)
+              } catch (error) {
+                ctx.miolo.logger.error(
+                  `[auth][passport] Error after_session_cookie_callback: ${error}`
+                )
+              }
             }
           }
         }

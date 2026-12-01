@@ -20,7 +20,11 @@ function init_session_middleware(app, sessionConfig, cacheConfig) {
 
   app.context.miolo.session = {
     store,
-    options
+    options,
+    destroyByKey: async (externalKey) => {
+      if (!externalKey) return
+      await store.destroy(externalKey, {})
+    }
   }
 
   app.use(createSession(options, app))
