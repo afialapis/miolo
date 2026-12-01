@@ -5,7 +5,7 @@
 
 import util from "node:util"
 // import http from 'http'
-import statuses from "statuses"
+import { message } from "statuses"
 
 const _ONLY_WARN = [401, 403]
 
@@ -39,7 +39,7 @@ function init_catcher_middleware(app) {
 
     let statusCode = err.status || err.statusCode
     // default to 500
-    if (typeof statusCode !== "number" || !statuses.message[statusCode]) statusCode = 500
+    if (typeof statusCode !== "number" || !message[statusCode]) statusCode = 500
 
     // Log the error depending on the status
     const ip = this.headers["x-real-ip"] || this.headers["x-orig-ip"] || this.ip || "127.0.0.1"
@@ -75,7 +75,7 @@ function init_catcher_middleware(app) {
     this.type = "text"
 
     // respond
-    const code = statuses.message[statusCode]
+    const code = message[statusCode]
     const msg = err.expose ? err.message : code
     this.status = err.status = statusCode
     this.length = Buffer.byteLength(msg)
