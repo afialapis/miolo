@@ -467,6 +467,14 @@ export default function make_config_defaults() {
         )
       },
 
+      // specific cache options for miolo-cache-mother (stores cache names and versions:*)
+      // When default.type is "combined", mother defaults to "redis" so external processes
+      // (like miolo_cron) share fresh versions:* without stale local RAM copies.
+      // mother: {
+      //   type: "redis",
+      //   namespace: "miolo-cache-mother"
+      // },
+
       // custom cache instances
       // will be inited by miolo, and available through ctx.miolo.cache.get_cache('name')
       custom: {
@@ -477,7 +485,8 @@ export default function make_config_defaults() {
     socket: {
       enabled: false,
       // Auto create rooms based on sessions
-      // To be able to do like: app.context.miolo.io.to('user_<id>').emit('ns', newData);
+      // Enables targeting users via io.to('user_<id>'), io.emitSsrRefresh(..., { userIds }),
+      // or ctx.miolo.ssr.invalidate(ctx, name, { userIds })
       userRooms: false,
       cli: {
         /**
@@ -490,7 +499,7 @@ export default function make_config_defaults() {
       new_namespace: (namespace) => {},
       namespaces: [{  
         name,
-        listener: (data) => {}
+        listener: async (ctx, data) => {}
       }]
       */
       ssr: {

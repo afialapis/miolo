@@ -5,14 +5,14 @@ export default {
   namespaces: [
     {
       name: "todos-update",
-      listener: (data) => {
+      listener: async (ctx, data) => {
         console.log("TODOS UPDATED!!!")
         console.log(data)
       }
     },
     {
       name: "ping",
-      listener: (data) => {
+      listener: async (ctx, data) => {
         console.log("PING!!!")
         console.log(data)
       }

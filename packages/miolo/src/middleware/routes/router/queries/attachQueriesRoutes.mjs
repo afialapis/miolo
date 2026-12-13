@@ -69,6 +69,7 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
 
           let goon = true
           let goon_msg = ""
+          let failedBefore
           if (route?.before) {
             if (Array.isArray(route.before)) {
               for (const before of route.before) {
@@ -80,6 +81,7 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
                   goon = !!res
                 }
                 if (!goon) {
+                  failedBefore = before
                   break
                 }
               }
@@ -91,13 +93,17 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
               } else {
                 goon = !!res
               }
+              if (!goon) {
+                failedBefore = route.before
+              }
             }
 
             if (!goon) {
               ctx.body = {
                 ok: false,
                 error:
-                  goon_msg || `Route was aborted by a <before> callback (${route.before?.name})`
+                  goon_msg ||
+                  `Route was aborted by a <before> callback (${failedBefore?.name || "anonymous"})`
               }
               return
             }

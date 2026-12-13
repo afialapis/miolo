@@ -27,13 +27,6 @@ export async function ch_todo_find(ctx, params) {
 
 export async function ch_todo_invalidate(ctx) {
   ctx.miolo.logger.verbose(`[cache][todo] Invalidating todos cache`)
-  await ctx.miolo.cache.item_unset(COMMON_CACHE_NS, `todos`)
-
-  if (!ctx.miolo.io) {
-    ctx.miolo.logger.warn(`[cache][todo] IO not available`)
-    return
-  }
-
-  ctx.miolo.logger.verbose(`[cache][todo] Invalidating connected clients`)
-  await ctx.miolo.io.emitSsrRefresh(ctx, "todos", { excludeCurrent: true })
+  await ctx.miolo.cache.item_unset(COMMON_CACHE_NS, `todos`, { version: false })
+  await ctx.miolo.ssr.invalidate(ctx, "todos", { excludeCurrent: true })
 }

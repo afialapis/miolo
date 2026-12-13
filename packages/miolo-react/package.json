@@ -1,6 +1,6 @@
 {
   "name": "miolo-react",
-  "version": "3.0.0-beta.239",
+  "version": "3.0.0-beta.241",
   "description": "React utils for miolo",
   "author": "Donato Lorenzo <donato@afialapis.com>",
   "contributors": [
@@ -25,9 +25,10 @@
   ],
   "scripts": {
     "reset": "rm -fr package-lock.json npm-lock.yaml node_modules && npm i",
-    "lint": "biome check ./src --reporter=github",
-    "lint:fix": "biome check --write ./src --reporter=github",
+    "lint": "biome check ./src ./test --reporter=github",
+    "lint:fix": "biome check --write ./src ./test --reporter=github",
     "lint:types": "tsc -p jsconfig.json --noEmit",
+    "test": "node --experimental-test-module-mocks --test ./test/*.test.mjs",
     "prepublishOnly": "npm run lint"
   },
   "dependencies": {

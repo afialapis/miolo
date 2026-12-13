@@ -61,11 +61,13 @@ function init_socket(app, config) {
         socket.leave(`ssr:${name}`)
       })
 
-      socket.on("ssr-versions", async () => {
+      socket.on("ssr-versions", async (keys) => {
         logger.verbose(`[socket] ssr-versions requested for ${socket.id}`)
         try {
-          const versions = await app.context.miolo.cache.get_cache_versions()
-          const ssr_versions = versions[config?.ssr?.namespace || "ssr"] || {}
+          const ssrNamespace = config?.ssr?.namespace || "ssr"
+          const ssr_versions = Array.isArray(keys)
+            ? await app.context.miolo.cache.get_cache_versions(ssrNamespace, keys)
+            : await app.context.miolo.cache.get_cache_versions(ssrNamespace)
           socket.emit("ssr-versions", ssr_versions)
           logger.verbose(
             `[socket] ssr-versions sent for ${socket.id}: ${JSON.stringify(ssr_versions)}`
@@ -81,16 +83,25 @@ function init_socket(app, config) {
     }
 
     for (const ns of config?.namespaces || []) {
-      socket.on(ns.name, ns.listener)
+      socket.on(ns.name, async (...args) => {
+        try {
+          logger.verbose(`[socket] Call namespace ${ns.name}`)
+          await ns.listener(app.context, ...args)
+        } catch (error) {
+          logger.error(`[socket] Error calling namespace ${ns.name}: ${error.message}`)
+        }
+      })
     }
   })
 
   if (config?.ssr?.enabled === true) {
-    io.emitSsrVersions = async (ctx) => {
+    io.emitSsrVersions = async (ctx, keys = undefined) => {
       logger.verbose(`[socket] Emitting ssr-versions`)
       try {
-        const versions = await ctx.miolo.cache.get_cache_versions()
-        const ssr_versions = versions[config?.ssr?.namespace || "ssr"] || {}
+        const ssrNamespace = config?.ssr?.namespace || "ssr"
+        const ssr_versions = Array.isArray(keys)
+          ? await ctx.miolo.cache.get_cache_versions(ssrNamespace, keys)
+          : await ctx.miolo.cache.get_cache_versions(ssrNamespace)
         io.emit("ssr-versions", ssr_versions)
         logger.verbose(`[socket] ssr-versions sent: ${JSON.stringify(ssr_versions)}`)
       } catch (err) {
@@ -98,13 +109,19 @@ function init_socket(app, config) {
       }
     }
 
-    io.emitSsrRefresh = async (ctx, name, options) => {
-      const { lazy = false, excludeCurrent = false, onlyCurrent = false } = options || {}
+    io.emitSsrRefresh = async (ctx, name, options = {}) => {
+      const {
+        lazy = false,
+        excludeCurrent = false,
+        onlyCurrent = false,
+        userIds = undefined,
+        rooms = undefined
+      } = options || {}
       logger.verbose(`[socket] Emitting ssr-refresh for ${name} ${lazy ? "(lazy)" : ""}`)
       try {
         const opts = { name, lazy }
         if (excludeCurrent || onlyCurrent) {
-          const socketId = ctx.request?.headers?.["x-socket-id"]
+          const socketId = ctx?.request?.headers?.["x-socket-id"]
           if (socketId) {
             if (excludeCurrent) {
               opts.exclude_socket_id = socketId
@@ -114,8 +131,48 @@ function init_socket(app, config) {
           }
         }
 
-        io.to(`ssr:${name}`).emit("ssr-refresh", opts)
-        logger.verbose(`[socket] ssr-refresh sent for ${name}`)
+        const hasExplicitTarget = userIds !== undefined || rooms !== undefined
+        const targetRoomsSet = new Set()
+
+        if (userIds !== undefined) {
+          if (config?.userRooms !== true) {
+            logger.warn(
+              "[socket] emitSsrRefresh called with userIds but socket.userRooms is not enabled"
+            )
+          }
+          const normalizedUserIds = Array.isArray(userIds) ? userIds : [userIds]
+          for (const id of normalizedUserIds) {
+            if (id !== undefined && id !== null && id !== "") {
+              targetRoomsSet.add(`user_${id}`)
+            }
+          }
+        }
+
+        if (rooms !== undefined) {
+          const normalizedRooms = Array.isArray(rooms) ? rooms : [rooms]
+          for (const room of normalizedRooms) {
+            if (room !== undefined && room !== null && room !== "") {
+              targetRoomsSet.add(room)
+            }
+          }
+        }
+
+        if (hasExplicitTarget) {
+          const targetRooms = Array.from(targetRoomsSet)
+          if (targetRooms.length === 0) {
+            logger.verbose(
+              `[socket] ssr-refresh skipped for ${name} (explicit target resolved to 0 rooms)`
+            )
+            return
+          }
+          io.to(targetRooms).emit("ssr-refresh", opts)
+          logger.verbose(
+            `[socket] ssr-refresh sent for ${name} to rooms ${JSON.stringify(targetRooms)}`
+          )
+        } else {
+          io.to(`ssr:${name}`).emit("ssr-refresh", opts)
+          logger.verbose(`[socket] ssr-refresh sent for ${name}`)
+        }
       } catch (err) {
         logger.error(`[socket] Error emitting ssr-refresh: ${err.message}`)
       }

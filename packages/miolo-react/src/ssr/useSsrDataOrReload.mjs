@@ -39,7 +39,24 @@ const globalSocketState = {
   rooms: new Map(),
   unsubscribeTimers: new Map(),
   lastSubscribeEmitted: new Map(),
-  versionsRequestedAt: 0
+  pendingVersionKeys: new Set(),
+  versionsTimer: null
+}
+
+const scheduleVersionsCheck = (socket, key, logger) => {
+  if (!socket?.connected || !key) return
+  globalSocketState.pendingVersionKeys.add(key)
+  if (!globalSocketState.versionsTimer) {
+    globalSocketState.versionsTimer = setTimeout(() => {
+      const keys = Array.from(globalSocketState.pendingVersionKeys)
+      globalSocketState.pendingVersionKeys.clear()
+      globalSocketState.versionsTimer = null
+      if (keys.length > 0 && socket.connected) {
+        logger.verbose(`[miolo-react][ssr] Asking for ssr-versions: ${JSON.stringify(keys)}`)
+        socket.emit("ssr-versions", keys)
+      }
+    }, 50)
+  }
 }
 
 /**
@@ -116,7 +133,7 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
   // Incremented on every fetch; lets us discard responses from outdated requests
   const requestIdRef = useRef(0)
 
-  const { cacheInvalidate, cacheSet, cacheGet } = useIndexedDb(name, logger, cache, ttl)
+  const { cacheInvalidate, cacheSet, cacheGet } = useIndexedDb(name, logger, cache, ttl, paramsKey)
 
   const updateSsrData = useCallback(
     (data) => {
@@ -351,11 +368,7 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
         socket.emit("ssr-subscribe", name)
       }
 
-      if (now - globalSocketState.versionsRequestedAt > 500) {
-        globalSocketState.versionsRequestedAt = now
-        logger.verbose(`[miolo-react][ssr][${name}] Asking for ssr-versions`)
-        socket.emit("ssr-versions")
-      }
+      scheduleVersionsCheck(socket, name, logger)
     }
 
     const onRefresh = async (data) => {
@@ -442,11 +455,7 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
       logger.verbose(
         `[miolo-react][ssr][${name}] Window focused, checking versions (socket id is ${socket.id})`
       )
-      const now = Date.now()
-      if (now - globalSocketState.versionsRequestedAt > 500) {
-        globalSocketState.versionsRequestedAt = now
-        socket.emit("ssr-versions")
-      }
+      scheduleVersionsCheck(socket, name, logger)
     }, [name, cache, logger, socket])
   )
 
