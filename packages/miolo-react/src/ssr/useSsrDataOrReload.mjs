@@ -92,19 +92,23 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
     return getSsrDataFromContext(context, name)
   }, [context, name])
 
+  const isEnabled = useMemo(() => {
+    return (
+      effect === undefined || (typeof effect === "function" && effect() === true) || effect === true
+    )
+  }, [effect])
+
   // `params` usually comes as an inline object literal (eg: `{filter: 10}`), so
   // its reference changes on every render. Serialize it to get a stable key, and
   // derive a stable params object from that key.
   const paramsKey = params === undefined ? undefined : JSON.stringify(params)
   const stableParams = useMemo(() => {
-    const changed =
-      effect === undefined || (typeof effect === "function" && effect() === true) || effect === true
-    if (!changed) {
+    if (!isEnabled) {
       return false
     }
 
     return paramsKey === undefined ? undefined : JSON.parse(paramsKey)
-  }, [paramsKey, effect])
+  }, [paramsKey, isEnabled])
   const [lastParams, setLastParams] = useState(ssrDataFromContext !== undefined ? paramsKey : null)
 
   const parseData = useCallback(
@@ -245,6 +249,9 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
 
       try {
         if (status === "idle") {
+          if (!isEnabled) {
+            return
+          }
           if (paramsKey === lastParams) {
             return
           }
@@ -252,28 +259,21 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
 
           logger.verbose(`[miolo-react][ssr][${name}] getting data for ${name}...`)
 
-          const changed =
-            effect === undefined ||
-            (typeof effect === "function" && effect() === true) ||
-            effect === true
+          const [cached, expired, _ts] = await cacheGet()
 
-          if (changed === true) {
-            const [cached, expired, _ts] = await cacheGet()
+          if (cached) {
+            logger.verbose(`[miolo-react][ssr][${name}] read data for ${name} from cache`)
+            setRawData(cached)
 
-            if (cached) {
-              logger.verbose(`[miolo-react][ssr][${name}] read data for ${name} from cache`)
-              setRawData(cached)
-
-              if (expired) {
-                logger.verbose(`[miolo-react][ssr][${name}] expired cache for ${name}, refreshing`)
-                await refreshSsrData()
-              } else {
-                setStatus("loaded")
-              }
-            } else {
-              logger.verbose(`[miolo-react][ssr][${name}] no cached data for ${name}, refreshing`)
+            if (expired) {
+              logger.verbose(`[miolo-react][ssr][${name}] expired cache for ${name}, refreshing`)
               await refreshSsrData()
+            } else {
+              setStatus("loaded")
             }
+          } else {
+            logger.verbose(`[miolo-react][ssr][${name}] no cached data for ${name}, refreshing`)
+            await refreshSsrData()
           }
         }
       } catch (_) {}
@@ -284,15 +284,10 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
     return () => {
       mounted = false
     }
-  }, [status, refreshSsrData, effect, name, cacheGet, logger, paramsKey, lastParams])
+  }, [status, isEnabled, refreshSsrData, name, cacheGet, logger, paramsKey, lastParams])
 
   useEffect(() => {
-    if (status !== "loaded") {
-      return
-    }
-    const changed =
-      effect === undefined || (typeof effect === "function" && effect() === true) || effect === true
-    if (!changed) {
+    if (status !== "loaded" || !isEnabled) {
       return
     }
 
@@ -303,7 +298,7 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
 
     logger.verbose(`[miolo-react][ssr][${name}] params changed (${paramsKey}), reloading`)
     fetchSsrData(true)
-  }, [status, effect, paramsKey, fetchSsrData, name, logger, lastParams])
+  }, [status, isEnabled, paramsKey, fetchSsrData, name, logger, lastParams])
 
   useEffect(() => {
     if (ssrDataFromContext !== undefined) {
@@ -325,12 +320,12 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
   })
 
   useEffect(() => {
-    if (cache === true) {
+    if (cache === true && isEnabled) {
       patchHistory()
     }
 
     const onNav = () => {
-      if (pendingLazyRefreshRef.current) {
+      if (pendingLazyRefreshRef.current && isEnabled) {
         logger.verbose(
           `[miolo-react][ssr][${name}] navigation detected, doing pending lazy refresh`
         )
@@ -342,10 +337,10 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
     return () => {
       window.removeEventListener("miolo-navigation", onNav)
     }
-  }, [cache, name, logger, refreshSsrData])
+  }, [cache, isEnabled, name, logger, refreshSsrData])
 
   useEffect(() => {
-    if (!socket || cache !== true) {
+    if (!socket || cache !== true || !isEnabled || !name) {
       return
     }
 
@@ -442,21 +437,18 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
       socket.off("ssr-versions", onVersions)
       socket.off("ssr-refresh", onRefresh)
     }
-  }, [name, cache, socket, logger])
+  }, [name, cache, isEnabled, socket, logger])
 
   useOnWindowFocus(
     useCallback(() => {
-      if (cache !== true) {
-        return
-      }
-      if (socket === undefined) {
+      if (cache !== true || !isEnabled || !name || socket === undefined) {
         return
       }
       logger.verbose(
         `[miolo-react][ssr][${name}] Window focused, checking versions (socket id is ${socket.id})`
       )
       scheduleVersionsCheck(socket, name, logger)
-    }, [name, cache, logger, socket])
+    }, [name, cache, isEnabled, logger, socket])
   )
 
   return {

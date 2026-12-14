@@ -17,12 +17,26 @@ mock.module("idb-keyval", {
 
 // Minimal React hook shim to exercise useIndexedDb and useSsrDataOrReload in Node
 const effects = []
+let stateStore = null
+let stateCursor = 0
 mock.module("react", {
   exports: {
     useCallback: (fn) => fn,
     useMemo: (fn) => fn(),
     useRef: (initial) => ({ current: initial }),
     useState: (initial) => {
+      if (stateStore) {
+        const idx = stateCursor++
+        if (!(idx in stateStore)) {
+          stateStore[idx] = typeof initial === "function" ? initial() : initial
+        }
+        return [
+          stateStore[idx],
+          (next) => {
+            stateStore[idx] = typeof next === "function" ? next(stateStore[idx]) : next
+          }
+        ]
+      }
       let value = typeof initial === "function" ? initial() : initial
       return [
         value,
@@ -172,6 +186,104 @@ test("miolo-react SSR cache improvements", async (t) => {
       assert.deepStrictEqual(focusVersionEmits[1].payload, names)
 
       for (const cleanup of cleanups) cleanup()
+      await new Promise((r) => setTimeout(r, 120))
+    }
+  )
+
+  await t.test(
+    "useSsrDataOrReload skips socket subscribe, ssr-versions and fetch while effect is false, and loads once effect turns true with same params",
+    async () => {
+      idbStore.clear()
+      effects.length = 0
+      windowListeners.clear()
+      documentListeners.clear()
+      stateStore = []
+
+      const emitted = []
+      let fetchCalls = 0
+      const socket = {
+        id: "cli-sock-2",
+        connected: true,
+        emit: (event, payload) => {
+          emitted.push({ event, payload })
+        },
+        on: () => {},
+        off: () => {}
+      }
+
+      const miolo = {
+        fetcher: {
+          get: async () => {
+            fetchCalls++
+            return { ok: true, data: [{ id: 1 }] }
+          }
+        },
+        socket,
+        logger
+      }
+
+      // Render 1: effect is false, params already present
+      stateCursor = 0
+      useSsrDataOrReload({}, miolo, "matches-5", {
+        url: "/api/league/match/read",
+        params: { filter: { id_season_team: 5 } },
+        effect: () => false,
+        cache: true
+      })
+
+      let cleanups = []
+      for (const eff of effects) {
+        const cleanup = eff()
+        if (typeof cleanup === "function") cleanups.push(cleanup)
+      }
+      // Trigger window focus while effect is still false
+      for (const fn of windowListeners.get("focus") || []) {
+        fn()
+      }
+      await new Promise((r) => setTimeout(r, 90))
+
+      assert.strictEqual(fetchCalls, 0)
+      assert.strictEqual(emitted.length, 0)
+      assert.strictEqual(idbStore.size, 0)
+
+      for (const cleanup of cleanups) cleanup()
+
+      // Render 2: effect flips to true with the EXACT SAME params
+      effects.length = 0
+      windowListeners.clear()
+      documentListeners.clear()
+      stateCursor = 0
+      useSsrDataOrReload({}, miolo, "matches-5", {
+        url: "/api/league/match/read",
+        params: { filter: { id_season_team: 5 } },
+        effect: () => true,
+        cache: true
+      })
+
+      cleanups = []
+      for (const eff of effects) {
+        const cleanup = eff()
+        if (typeof cleanup === "function") cleanups.push(cleanup)
+      }
+      await new Promise((r) => setTimeout(r, 90))
+
+      assert.strictEqual(fetchCalls, 1)
+      assert.ok(
+        emitted.some((e) => e.event === "ssr-subscribe" && e.payload === "matches-5"),
+        "should subscribe once effect is true"
+      )
+      assert.ok(
+        emitted.some(
+          (e) =>
+            e.event === "ssr-versions" &&
+            Array.isArray(e.payload) &&
+            e.payload.includes("matches-5")
+        ),
+        "should request ssr-versions once effect is true"
+      )
+
+      for (const cleanup of cleanups) cleanup()
+      stateStore = null
       await new Promise((r) => setTimeout(r, 120))
     }
   )
