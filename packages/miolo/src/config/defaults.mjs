@@ -37,7 +37,7 @@ export default function make_config_defaults() {
           //"/": { "Cache-Control": "no-cache, max-age=0" }
         },
         folders: {
-          "/build": root("build"),
+          "/build/cli": root("build/cli"),
           "/static": root("src/static"),
           "/": root("src/static/public")
         }
