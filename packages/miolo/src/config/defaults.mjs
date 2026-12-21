@@ -26,6 +26,12 @@ export default function make_config_defaults() {
       // }
 
       catcher_url: "/sys/jserror",
+      catcher: {
+        // Require authenticated session when auth middleware is enabled (set false to allow anonymous reports)
+        requireAuth: undefined,
+        max: parseInt(process.env.MIOLO_CATCHER_MAX || 10, 10),
+        duration: parseInt(process.env.MIOLO_CATCHER_DURATION || 60 * 1000, 10)
+      },
 
       static: {
         favicon: root("src/static/img/favicon.ico"),
@@ -70,7 +76,11 @@ export default function make_config_defaults() {
         //blacklist: (ctx) => false,
         whitelist_ips: process.env.MIOLO_RATELIMIT_WHITELIST_IPS?.split(",") || [],
         blacklist_ips: process.env.MIOLO_RATELIMIT_BLACKLIST_IPS?.split(",") || [],
-        ipsum_folder: "/var/ipsum" // https://github.com/stamparm/ipsum
+        ipsum_folder: "/var/ipsum", // https://github.com/stamparm/ipsum
+        auth: {
+          max: parseInt(process.env.MIOLO_RATELIMIT_AUTH_MAX || 20, 10),
+          duration: parseInt(process.env.MIOLO_RATELIMIT_AUTH_DURATION || 15 * 60 * 1000, 10)
+        }
       },
 
       request: {
@@ -484,6 +494,10 @@ export default function make_config_defaults() {
 
     socket: {
       enabled: false,
+      // Require an authenticated session to connect (defaults to true when session store is configured)
+      requireAuth: undefined,
+      // Optional list/predicate of allowed Origin values (defaults to same-origin matching Host)
+      allowedOrigins: undefined,
       // Auto create rooms based on sessions
       // Enables targeting users via io.to('user_<id>'), io.emitSsrRefresh(..., { userIds }),
       // or ctx.miolo.ssr.invalidate(ctx, name, { userIds })

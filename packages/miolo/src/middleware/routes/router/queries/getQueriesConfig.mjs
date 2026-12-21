@@ -64,7 +64,7 @@ const getQueriesConfig = (config) => {
     const comm_before = instance?.before || config?.before
     const comm_after = instance?.after || config?.after
 
-    const comm_auth = merge.all([DEFAULT_AUTH_USER, instance?.auth || {}, config?.auth || {}])
+    const comm_auth = merge.all([DEFAULT_AUTH_USER, config?.auth || {}, instance?.auth || {}])
 
     const parsed_routes = []
 

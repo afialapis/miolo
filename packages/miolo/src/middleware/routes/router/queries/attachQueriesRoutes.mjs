@@ -12,26 +12,34 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
         url = url.replace(/\/\//g, "/")
       }
 
+      const methodUpper = (route.method || "GET").toUpperCase()
       const routeAuth = route.auth
       const checkAuth =
-        routeAuth.require === true || (routeAuth.require === "read-only" && route.method === "POST")
+        routeAuth.require === true ||
+        (routeAuth.require === "read-only" && methodUpper !== "GET" && methodUpper !== "HEAD")
 
       logger.debug(
-        `[router] Routing ${route.callback?.name || "callback"} to ${route.method} ${url}${checkAuth ? " (auth)" : ""}`
+        `[router] Routing ${route.callback?.name || "callback"} to ${methodUpper} ${url}${checkAuth ? " (auth)" : ""}`
       )
 
       const _route_auth_callback = async (ctx) => {
         if (checkAuth) {
           const authenticated = ctx?.session?.authenticated === true
           if (!authenticated) {
+            const statusCode = routeAuth.error_code || 401
             if (routeAuth.action === "error") {
-              ctx.miolo.logger.error(`Unauthorized access. Throwing error ${routeAuth.error_code}`)
-              ctx.throw(routeAuth.error_code, new Error("Unauthorized"), {})
+              ctx.miolo.logger.error(`Unauthorized access. Throwing error ${statusCode}`)
+              ctx.throw(statusCode, new Error("Unauthorized"), {})
             } else if (routeAuth.action === "redirect") {
               ctx.miolo.logger.warn(`Unauthorized access. Redirecting to ${routeAuth.redirect_url}`)
               ctx.redirect(routeAuth.redirect_url)
             } else {
               ctx.miolo.logger.error(`Route path ${route.url} specified auth but no action`)
+              ctx.status = statusCode
+              ctx.body = {
+                ok: false,
+                error: "Not authorized"
+              }
             }
           }
 
@@ -42,9 +50,14 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
       }
 
       const _route_callback = async (ctx) => {
+        const authenticated = await _route_auth_callback(ctx)
+        if (!authenticated) {
+          return
+        }
+
         try {
           try {
-            if (route.method === "GET" && !ctx.request?.body) {
+            if (methodUpper === "GET" && !ctx.request?.body) {
               if (ctx.request.url.indexOf("?") > 0) {
                 const fields = query_string_to_json(ctx.request.url)
                 if (fields) {
@@ -56,15 +69,6 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
             ctx.miolo.logger.error(
               `[router] Error while trying to qet query params for ${ctx.request.url}: ${error?.message || "?"}`
             )
-          }
-
-          const authenticated = await _route_auth_callback(ctx)
-          if (!authenticated) {
-            ctx.body = {
-              ok: false,
-              error: "Not authorized"
-            }
-            return
           }
 
           let goon = true
@@ -99,6 +103,9 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
             }
 
             if (!goon) {
+              if (!ctx.status || ctx.status === 200 || ctx.status === 404) {
+                ctx.status = 403
+              }
               ctx.body = {
                 ok: false,
                 error:
@@ -268,8 +275,9 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
                 description.allow[0] === null
 
               if (!isOnlyNull) {
-                const error = `Output schema returned unknown result for ${fn.name}: ${JSON.stringify(v)}`
-                ctx.miolo.logger.silly(`[router][${fn.name}] ${error}`)
+                const cbName = route.callback?.name || url
+                const error = `Output schema returned unknown result for ${cbName}: ${JSON.stringify(v)}`
+                ctx.miolo.logger.silly(`[router][${cbName}] ${error}`)
                 ctx.body = {
                   ok: false,
                   error: error
@@ -279,10 +287,14 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
             }
           }
         } catch (error) {
+          if (typeof error?.status === "number" && error.status >= 400) {
+            throw error
+          }
           ctx.miolo.logger.error(
             `[router] Unexpected error on Query ${route.callback?.name} at ${url}`
           )
           ctx.miolo.logger.error(error)
+          ctx.status = 500
           ctx.body = {
             ok: false,
             error: error?.message || error

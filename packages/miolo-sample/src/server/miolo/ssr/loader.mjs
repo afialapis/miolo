@@ -1,6 +1,10 @@
 import { ch_todo_read } from "#server/io/cache/todos.mjs"
 
 const loader = async (ctx) => {
+  if (ctx.session?.authenticated !== true) {
+    return {}
+  }
+
   let lastTodos = []
 
   try {

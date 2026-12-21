@@ -31,7 +31,14 @@ function _html_read(htmlFile) {
 }
 
 function _feed_html(htmlString, client, context, ssr_html) {
-  const contextScript = `<script> window.__CONTEXT = ${JSON.stringify(context, null, 2)}</script>`
+  const safeJson = JSON.stringify(context ?? {})
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")
+
+  const contextScript = `<script>window.__CONTEXT = ${safeJson}</script>`
   const rootDiv = `<div id="root">${ssr_html}</div>`
 
   const webClient = client.startsWith("./")
@@ -47,11 +54,11 @@ function _feed_html(htmlString, client, context, ssr_html) {
 
   // head
   const headCloseTagRegex = /(<\/head>)/i
-  htmlString = htmlString.replace(headCloseTagRegex, `${contextScript}\n$&`)
+  htmlString = htmlString.replace(headCloseTagRegex, (match) => `${contextScript}\n${match}`)
 
   // body
   const bodyCloseTagRegex = /(<\/body>)/i
-  htmlString = htmlString.replace(bodyCloseTagRegex, `${rootDiv}\n${linkTag}\n$&`)
+  htmlString = htmlString.replace(bodyCloseTagRegex, (match) => `${rootDiv}\n${linkTag}\n${match}`)
 
   return htmlString
 }

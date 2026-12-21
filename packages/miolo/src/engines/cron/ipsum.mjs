@@ -2,11 +2,32 @@ import fs from "node:fs"
 import https from "node:https"
 import path from "node:path"
 import { cyan, green, yellow } from "tinguir"
+import { normalize_ip } from "../../middleware/http/ip.mjs"
 
 const _IPSUM_DEF_FOLDER = "/var/ipsum"
 const _IPSUM_FILE_NAME = "ipsum.txt"
 const _IPSUM_REMOTE_FILE = "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt"
 const _IPSUM_NLISTS = 1
+
+let _ipsum_ips_set = new Set()
+
+export function ipsum_has_ip(ip) {
+  return _ipsum_ips_set.has(ip)
+}
+
+export function ipsum_set_ips(ips) {
+  const next = new Set()
+  if (Array.isArray(ips)) {
+    for (const raw of ips) {
+      const normalized = normalize_ip(raw)
+      if (normalized) {
+        next.add(normalized)
+      }
+    }
+  }
+  _ipsum_ips_set = next
+  return _ipsum_ips_set
+}
 
 /*function ipsum_download_file(callback, remote_file = _IPSUM_REMOTE_FILE) {
   fetch(remote_file).then(response => {
@@ -98,11 +119,16 @@ function ipsum_update(folder = _IPSUM_DEF_FOLDER, callback, logger) {
     linf(`[cron][${cyan("IPsum")}] Updating file...`)
 
     ipsum_download_file((content) => {
+      if (!content) {
+        lerr(`[cron][${cyan("IPsum")}] Downloaded content is empty, keeping previous list`)
+        return
+      }
       const local_path = path.join(folder, _IPSUM_FILE_NAME)
       fs.writeFileSync(local_path, content, { encoding: "utf8", flag: "w" })
 
       const ntot = content.split("\n").length
       const ips = _ipsum_ips_from_content(content, logger)
+      ipsum_set_ips(ips)
       const nfilt = ips.length
       linf(
         `[cron][${cyan("IPsum")}] File downloaded. ${ntot} ips on the list (${nfilt} appearing in ${_IPSUM_NLISTS} or more lists)`
@@ -143,6 +169,7 @@ export function ipsum_read_ips(folder = _IPSUM_DEF_FOLDER, callback, logger) {
 
   const ips = _ipsum_ips_from_file(folder, logger)
   if (ips.length > 0) {
+    ipsum_set_ips(ips)
     if (callback) {
       callback(ips)
     }

@@ -1,5 +1,18 @@
 import { query_string_to_json } from "../utils.mjs"
 
+const SQL_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
+
+async function _validate_distinct_field(model, field) {
+  if (typeof field !== "string" || !SQL_IDENTIFIER_RE.test(field)) {
+    return false
+  }
+  if (typeof model.loadDefinition === "function") {
+    await model.loadDefinition()
+  }
+  const allowedFields = Array.isArray(model.fields) ? model.fields : []
+  return allowedFields.includes(field)
+}
+
 function attachCrudRoutes(router, crudConfigs, logger) {
   crudConfigs.forEach((crudConfig) => {
     const prefix = crudConfig.prefix
@@ -23,25 +36,21 @@ function attachCrudRoutes(router, crudConfigs, logger) {
 
         if (checkAuth) {
           if (!authenticated) {
+            const statusCode = auth.error_code || 401
             if (auth.action === "error") {
-              ctx.miolo.logger.error(
-                `[router] Unauthorized access. Throwing error ${auth.error_code}`
-              )
-              ctx.throw(auth.error_code, new Error("Unauthorized"), {})
+              ctx.miolo.logger.error(`[router] Unauthorized access. Throwing error ${statusCode}`)
+              ctx.throw(statusCode, new Error("Unauthorized"), {})
             } else if (auth.action === "redirect") {
               ctx.miolo.logger.warn(
                 `[router] Unauthorized access. Redirecting to ${auth.redirect_url}`
               )
-              ctx.body = {
-                ok: false,
-                error: "Unathorized"
-              }
               ctx.redirect(auth.redirect_url)
             } else {
               ctx.miolo.logger.error(`[router] Crud path ${route.url} specified auth but no action`)
+              ctx.status = statusCode
               ctx.body = {
                 ok: false,
-                error: "Unathorized"
+                error: "Unauthorized"
               }
             }
           }
@@ -52,6 +61,11 @@ function attachCrudRoutes(router, crudConfigs, logger) {
       }
 
       const _crud_callback = async (ctx, op, callback) => {
+        const authenticated = await _crud_auth_callback(ctx, op)
+        if (!authenticated) {
+          return
+        }
+
         const model = await ctx.miolo.db.get_model(route.name)
 
         if (!model) {
@@ -61,16 +75,6 @@ function attachCrudRoutes(router, crudConfigs, logger) {
 
         let data = {}
         try {
-          const authenticated = await _crud_auth_callback(ctx, op)
-
-          if (!authenticated) {
-            ctx.body = {
-              ok: false,
-              error: "Unathorized"
-            }
-            return
-          }
-
           let goon = true
           if (route?.before) {
             if (Array.isArray(route.before)) {
@@ -86,6 +90,9 @@ function attachCrudRoutes(router, crudConfigs, logger) {
           }
 
           if (!goon) {
+            if (!ctx.status || ctx.status === 200 || ctx.status === 404) {
+              ctx.status = 403
+            }
             ctx.body = {
               ok: false,
               error: "Not allowed"
@@ -116,8 +123,25 @@ function attachCrudRoutes(router, crudConfigs, logger) {
             }
           }
         } catch (error) {
+          if (error?.status === 400) {
+            ctx.status = 400
+            ctx.body = {
+              ok: false,
+              error: error.expose ? error.message : "Bad Request"
+            }
+            return
+          }
+          if (typeof error?.status === "number" && error.status >= 400) {
+            throw error
+          }
           ctx.miolo.logger.error(`[router] Unexpected error on CRUD ${route.name}-${op}`)
           ctx.miolo.logger.error(error)
+          ctx.status = 500
+          ctx.body = {
+            ok: false,
+            error: "Internal Server Error"
+          }
+          return
         }
 
         ctx.body = { ok: true, ..._pack_body_field(data) }
@@ -155,10 +179,23 @@ function attachCrudRoutes(router, crudConfigs, logger) {
 
       const route_distinct = async (ctx) => {
         await _crud_callback(ctx, "r", async (model, _uinfo) => {
-          const params = query_string_to_json(ctx.request.url)
+          const { distinct_field: field, ...filterParams } =
+            query_string_to_json(ctx.request.url) || {}
+
+          const isValidField = await _validate_distinct_field(model, field)
+          if (!isValidField) {
+            ctx.miolo.logger.warn(
+              `[router] Invalid distinct_field rejected on CRUD ${route.name}: ${JSON.stringify(field)}`
+            )
+            const err = new Error("Invalid distinct_field")
+            err.status = 400
+            err.expose = true
+            throw err
+          }
+
           // TODO : handle transactions
           const options = { transaction: undefined }
-          const data = await model.distinct(params.distinct_field, params, options)
+          const data = await model.distinct(field, filterParams, options)
           return data
         })
       }

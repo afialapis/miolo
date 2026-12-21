@@ -2,42 +2,9 @@ import { performance } from "node:perf_hooks"
 import { cyan, cyan_light, green, magenta, red, yellow } from "tinguir"
 
 import { geoip_localize_ip } from "../../engines/geoip/index.mjs"
+import { get_client_ip } from "./ip.mjs"
 
-const REQUEST_COUNTER = {
-  total: 0
-}
-
-function _validate_ip(ipaddress) {
-  if (
-    /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/.test(
-      ipaddress
-    )
-  ) {
-    return true
-  }
-  return false
-}
-
-const _get_ip = (ctx) => {
-  // 1. ctx.ips contiene la cadena de proxies (de más externo a más interno) si app.proxy = true
-  if (ctx.ips && ctx.ips.length > 0) {
-    for (const ip of ctx.ips) {
-      if (_validate_ip(ip)) return ip
-    }
-  }
-
-  const chances = [
-    ctx.ip, // Koa ya procesa X-Forwarded-For aquí de forma nativa
-    ctx.headers["x-real-ip"],
-    ctx.headers["x-orig-ip"],
-    "127.0.0.1"
-  ]
-  for (const ch of chances) {
-    if (_validate_ip(ch)) {
-      return ch
-    }
-  }
-}
+const DEFAULT_MAX_TRACKED_IPS = 10000
 
 /**
  * Middleware for feed and log the request
@@ -54,22 +21,35 @@ function init_request_middleware(app, config) {
     slow: config?.slow || 2,
     onStart: config?.onStart || _def_on_begin,
     onDone: config?.onDone || _def_on_done,
+    maxTrackedIps:
+      Number.isInteger(config?.maxTrackedIps) && config.maxTrackedIps > 0
+        ? config.maxTrackedIps
+        : DEFAULT_MAX_TRACKED_IPS,
     geoip: config?.geoip || {
       enabled: false
     }
   }
 
+  let totalRequests = 0
+  const ipCounters = new Map()
+
   async function request_middleware(ctx, next) {
     const logger = ctx.miolo.logger
-    const ip = _get_ip(ctx)
+    const ip = get_client_ip(ctx)
     const started = performance.now()
 
-    // Keep request counters
-    REQUEST_COUNTER.total += 1
-    REQUEST_COUNTER[ip] = (REQUEST_COUNTER[ip] || 0) + 1
+    // Keep bounded per-IP request counters
+    totalRequests += 1
+    const prevCount = ipCounters.get(ip) || 0
+    if (prevCount === 0 && ipCounters.size >= reqConfig.maxTrackedIps) {
+      const oldestIp = ipCounters.keys().next().value
+      ipCounters.delete(oldestIp)
+    }
+    const ipCount = prevCount + 1
+    ipCounters.set(ip, ipCount)
 
     // Attach some info to request
-    ctx.requestId = REQUEST_COUNTER.total
+    ctx.requestId = totalRequests
     ctx.request.ip = ip
 
     // If wanted, geo localize ip
@@ -94,7 +74,7 @@ function init_request_middleware(app, config) {
             : ` (${geo_info.country})`
           : ""
       : ""
-    const sreq = `${magenta(ip)}${geo_string} ${cyan(ctx.request.method)} ${cyan(clurl)} [${cyan_light(REQUEST_COUNTER[ip])}/${cyan_light(ctx.requestId)}]`
+    const sreq = `${magenta(ip)}${geo_string} ${cyan(ctx.request.method)} ${cyan(clurl)} [${cyan_light(ipCount)}/${cyan_light(ctx.requestId)}]`
     const sbody = ctx.request.body !== undefined ? JSON.stringify(ctx.request.body) : ""
 
     logger.info(`${sreq} - START`)

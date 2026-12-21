@@ -43,7 +43,11 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
   init_catcher_middleware(app)
 
   // Rate Limits
-  init_rate_limit_middleware(app, config.http?.ratelimit)
+  const authRateLimitPaths =
+    config.auth?.passport?.enabled === true
+      ? [config.auth.passport.local_url_login || "/login"]
+      : []
+  init_rate_limit_middleware(app, config.http?.ratelimit, authRateLimitPaths)
 
   // Serve static files
   init_static_middleware(app, config.http?.static)
@@ -53,11 +57,6 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
 
   // attach the default robots.txt
   init_route_robots(app)
-
-  // Middleware for catching and logging JS errors
-  if (config.use_catcher) {
-    init_route_catch_js_error(app, config.http.catcher_url)
-  }
 
   // auth middleware
   if (config.auth.guest.enabled === true) {
@@ -70,6 +69,18 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
 
   if (config.auth.passport.enabled === true) {
     init_passport_auth_middleware(app, config.auth.passport, config?.session, config?.cache)
+  }
+
+  // Middleware for catching and logging JS errors (after auth so ctx.session is available)
+  if (config.use_catcher) {
+    const hasAuth =
+      config.auth.passport.enabled === true ||
+      config.auth.basic.enabled === true ||
+      config.auth.guest.enabled === true
+    init_route_catch_js_error(app, config.http.catcher_url, {
+      ...(config.http?.catcher || {}),
+      requireAuth: config.http?.catcher?.requireAuth ?? hasAuth
+    })
   }
 
   // extra middlewares

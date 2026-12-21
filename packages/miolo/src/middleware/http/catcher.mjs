@@ -6,6 +6,7 @@
 import util from "node:util"
 // import http from 'http'
 import { message } from "statuses"
+import { get_client_ip } from "./ip.mjs"
 
 const _ONLY_WARN = [401, 403]
 
@@ -42,7 +43,7 @@ function init_catcher_middleware(app) {
     if (typeof statusCode !== "number" || !message[statusCode]) statusCode = 500
 
     // Log the error depending on the status
-    const ip = this.headers["x-real-ip"] || this.headers["x-orig-ip"] || this.ip || "127.0.0.1"
+    const ip = get_client_ip(this)
     if (_ONLY_WARN.indexOf(statusCode) >= 0 || err.message.indexOf("Premature close") >= 0) {
       logger.warn(`[${ip}] ${this.method} ${this.url} - ${statusCode}: ${err.message}`)
     } else {

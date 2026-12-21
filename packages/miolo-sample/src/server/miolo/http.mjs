@@ -6,7 +6,7 @@ export default {
   static: {
     favicon: root("src/static/img/favicon.ico"),
     folders: {
-      "/build": root("build"),
+      "/build/cli": root("build/cli"),
       "/static": root("src/static"),
       "/": root("src/static/public")
     }

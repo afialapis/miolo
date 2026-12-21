@@ -1,5 +1,5 @@
 const DEFAULT_AUTH_USER = {
-  require: false, // true / false / 'read-only'
+  require: true,
   action: "redirect", // 'error'
   redirect_url: "/",
   error_code: 401

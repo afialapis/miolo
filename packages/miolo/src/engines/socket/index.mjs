@@ -1,5 +1,46 @@
 import { Server } from "socket.io"
 
+const SSR_KEY_RE = /^[a-zA-Z0-9_.:-]{1,128}$/
+const DEFAULT_MAX_SSR_ROOMS = 100
+const DEFAULT_MAX_VERSION_KEYS = 100
+
+const _is_valid_ssr_key = (key) => typeof key === "string" && SSR_KEY_RE.test(key)
+
+const _is_origin_allowed = (req, app, allowedOrigins) => {
+  const origin = req?.headers?.origin
+  if (!origin) {
+    return true
+  }
+
+  let parsedOrigin
+  try {
+    parsedOrigin = new URL(origin)
+  } catch (_) {
+    return false
+  }
+
+  if (Array.isArray(allowedOrigins) && allowedOrigins.length > 0) {
+    return allowedOrigins.some((entry) => {
+      if (entry instanceof RegExp) {
+        return entry.test(origin)
+      }
+      return entry === origin
+    })
+  }
+
+  if (typeof allowedOrigins === "function") {
+    return Boolean(allowedOrigins(origin, req))
+  }
+
+  const forwardedHost = app?.proxy === true ? req.headers["x-forwarded-host"] : undefined
+  const rawHost = (forwardedHost || req.headers.host || "").split(",")[0].trim()
+  if (!rawHost) {
+    return false
+  }
+
+  return parsedOrigin.host.toLowerCase() === rawHost.toLowerCase()
+}
+
 function init_socket(app, config) {
   if (config?.enabled !== true) {
     return
@@ -9,33 +50,49 @@ function init_socket(app, config) {
 
   logger.info("[socket] Attaching Socket server")
 
-  const io = new Server(app.http.server)
+  const serverOptions = {
+    ...(config?.cors ? { cors: config.cors } : {}),
+    allowRequest: (req, callback) => {
+      if (!_is_origin_allowed(req, app, config?.allowedOrigins)) {
+        logger.warn(
+          `[socket] Rejecting connection with disallowed Origin: ${req?.headers?.origin || "?"}`
+        )
+        return callback("Origin not allowed", false)
+      }
+      return callback(null, true)
+    }
+  }
 
-  if (config?.userRooms === true) {
-    io.use(async (socket, next) => {
+  const io = new Server(app.http.server, serverOptions)
+
+  io.use(async (socket, next) => {
+    const { store, options } = app.context.miolo.session || {}
+    const hasSessionStore = Boolean(store && options)
+    const requireAuth = config?.requireAuth ?? hasSessionStore
+
+    if (hasSessionStore) {
       try {
-        const { store, options } = app.context.miolo.session || {}
-        if (store && options) {
-          // Create a fake Koa context to easily parse the signed cookies
-          const ctx = app.createContext(
-            socket.request,
-            socket.request.res || { headersSent: false }
-          )
+        // Create a fake Koa context to parse and verify signed session cookies
+        const ctx = app.createContext(socket.request, socket.request.res || { headersSent: false })
 
-          // Read the session cookie (Koa handles signature validation if options.signed is true)
-          const sessionCookieValue = ctx.cookies.get(options.key, options)
+        const cookieOpts = {
+          ...options,
+          signed: options.signed !== false
+        }
+        const sessionCookieValue = ctx.cookies.get(options.key, cookieOpts)
 
-          if (sessionCookieValue) {
-            // If the cookie is present, koa-session stores the external key directly
-            // or sometimes it's base64 encoded. koa-session's decode function:
-            const sessionId = sessionCookieValue
+        if (sessionCookieValue) {
+          const session = await store.get(sessionCookieValue, undefined, {})
+          const isExpired = typeof session?._expire === "number" && session._expire < Date.now()
 
-            const session = await store.get(sessionId, undefined, {})
+          if (session && !isExpired && session.authenticated === true && session.user) {
+            const userId = session.user?.id
+            socket.mioloAuthenticated = true
+            socket.mioloSession = session
+            socket.mioloUser = userId
 
-            if (session?.user) {
-              const userId = session.user?.id
+            if (config?.userRooms === true && userId !== undefined && userId !== null) {
               socket.join(`user_${userId}`)
-              socket.mioloUser = userId // Attach for convenience
               logger.verbose(`[socket] Socket ${socket.id} joined room user_${userId}`)
             }
           }
@@ -43,20 +100,44 @@ function init_socket(app, config) {
       } catch (err) {
         logger.error(`[socket] Error parsing session: ${err.message}`)
       }
-      next()
-    })
-  }
+    }
+
+    if (requireAuth && socket.mioloAuthenticated !== true) {
+      logger.warn(`[socket] Rejecting unauthenticated connection ${socket.id}`)
+      return next(new Error("Unauthorized"))
+    }
+
+    next()
+  })
+
+  const maxSsrRooms = config?.ssr?.maxRoomsPerSocket || DEFAULT_MAX_SSR_ROOMS
+  const maxVersionKeys = config?.ssr?.maxVersionKeys || DEFAULT_MAX_VERSION_KEYS
 
   io.on("connection", (socket) => {
     logger.verbose(`[socket] Connection from ${socket?.id || "?"} `)
 
     if (config?.ssr?.enabled === true) {
+      const subscribedSsrRooms = new Set()
+
       socket.on("ssr-subscribe", (name) => {
+        if (!_is_valid_ssr_key(name)) {
+          logger.warn(`[socket] Invalid ssr-subscribe room name from ${socket.id}`)
+          return
+        }
+        if (!subscribedSsrRooms.has(name) && subscribedSsrRooms.size >= maxSsrRooms) {
+          logger.warn(`[socket] Socket ${socket.id} exceeded max SSR room limit (${maxSsrRooms})`)
+          return
+        }
+        subscribedSsrRooms.add(name)
         logger.verbose(`[socket] Socket ${socket.id} joined ssr room ${name}`)
         socket.join(`ssr:${name}`)
       })
 
       socket.on("ssr-unsubscribe", (name) => {
+        if (!_is_valid_ssr_key(name)) {
+          return
+        }
+        subscribedSsrRooms.delete(name)
         logger.verbose(`[socket] Socket ${socket.id} left ssr room ${name}`)
         socket.leave(`ssr:${name}`)
       })
@@ -64,9 +145,24 @@ function init_socket(app, config) {
       socket.on("ssr-versions", async (keys) => {
         logger.verbose(`[socket] ssr-versions requested for ${socket.id}`)
         try {
+          if (keys !== undefined && !Array.isArray(keys)) {
+            logger.warn(`[socket] Invalid ssr-versions keys payload from ${socket.id}`)
+            return
+          }
+          let validKeys
+          if (Array.isArray(keys)) {
+            if (keys.length > maxVersionKeys) {
+              logger.warn(
+                `[socket] Socket ${socket.id} exceeded max ssr-versions keys (${maxVersionKeys})`
+              )
+              return
+            }
+            validKeys = keys.filter(_is_valid_ssr_key)
+          }
+
           const ssrNamespace = config?.ssr?.namespace || "ssr"
-          const ssr_versions = Array.isArray(keys)
-            ? await app.context.miolo.cache.get_cache_versions(ssrNamespace, keys)
+          const ssr_versions = Array.isArray(validKeys)
+            ? await app.context.miolo.cache.get_cache_versions(ssrNamespace, validKeys)
             : await app.context.miolo.cache.get_cache_versions(ssrNamespace)
           socket.emit("ssr-versions", ssr_versions)
           logger.verbose(
