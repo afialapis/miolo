@@ -20,3 +20,18 @@ export const opt_str_null = Joi.string().optional().allow(null)
 export const bool_false = Joi.boolean().optional().default(false)
 export const bool_true = Joi.boolean().optional().default(true)
 export const bool_null = Joi.boolean().optional().allow(null)
+
+export const miolo_schemas = Object.freeze({
+  req_int,
+  opt_float,
+  opt_float_null,
+  opt_int,
+  opt_int_null,
+  opt_int_or_arr,
+  req_str,
+  opt_str,
+  opt_str_null,
+  bool_false,
+  bool_true,
+  bool_null
+})

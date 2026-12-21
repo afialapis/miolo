@@ -2,38 +2,50 @@ import { json_to_query_string, null_to_undefined, omit_nil, trim_left } from "./
 
 class Fetcher {
   /**
-   * @param {*} config {hostname, port, force_hostname, silent_fail: false}
+   * @param {*} config {hostname, port, protocol, force_hostname, silent_fail: false, onUnauthorized}
    */
   constructor(config, socket = undefined) {
     this.config = config
     this.http_auth = undefined
     this.socket = socket
+    this.onUnauthorized = config?.onUnauthorized
+  }
+
+  set_on_unauthorized(callback) {
+    this.onUnauthorized = typeof callback === "function" ? callback : undefined
   }
 
   set_http_auth(auth) {
     if (auth) {
       const { username, password } = auth
       this.http_auth = { username, password }
+    } else if (auth === null) {
+      this.http_auth = undefined
     }
   }
 
-  get_headers() {
+  clear_http_auth() {
+    this.http_auth = undefined
+  }
+
+  get_headers(http_auth = undefined) {
     const headers = {}
 
     if (this.socket?.id) {
       headers["x-socket-id"] = this.socket.id
     }
 
-    if (this.http_auth) {
-      let { username, password } = this.http_auth
+    const activeAuth = http_auth ?? this.http_auth
+    if (activeAuth) {
+      let { username, password } = activeAuth
       username = username || ""
       password = password || ""
 
       let sauth
       try {
-        sauth = "Basic " + Buffer.from(username + ":" + password).toString("base64")
+        sauth = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
       } catch (_) {
-        sauth = "Basic " + btoa(username + ":" + password)
+        sauth = `Basic ${btoa(`${username}:${password}`)}`
       }
 
       headers.Authorization = sauth
@@ -43,26 +55,34 @@ class Fetcher {
   }
 
   _prepare_url(url) {
-    const endpoint = "/" + trim_left(url, "/")
+    const endpoint = `/${trim_left(url, "/")}`
 
-    const { hostname, port, force_hostname } = this.config || {}
+    const { hostname, port, force_hostname, protocol } = this.config || {}
     if (hostname && force_hostname) {
-      return `http://${hostname}:${port}${endpoint}`
+      const isLocalhost = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1"
+      const defaultProto =
+        typeof window === "object" && window.location?.protocol
+          ? window.location.protocol.replace(/:$/, "")
+          : isLocalhost
+            ? "http"
+            : "https"
+      const rawProto = protocol ? String(protocol).replace(/:$/, "") : defaultProto
+      const safeProto = rawProto === "http" || rawProto === "https" ? rawProto : defaultProto
+      const portPart = port ? `:${port}` : ""
+      return `${safeProto}://${hostname}${portPart}${endpoint}`
     }
 
     return endpoint
   }
 
   async _fetch(method, url, params, http_auth = undefined) {
-    this.set_http_auth(http_auth)
-
     const request = {
       method,
       mode: "cors",
       credentials: "include",
       headers: {
         "content-type": "application/json",
-        ...(this.get_headers() || {})
+        ...(this.get_headers(http_auth) || {})
       }
     }
 
@@ -79,6 +99,12 @@ class Fetcher {
     const response = await fetch(wurl, request)
 
     if (response.ok === false) {
+      if (response.status === 401 && typeof this.onUnauthorized === "function") {
+        try {
+          this.onUnauthorized(response)
+        } catch (_) {}
+      }
+
       return {
         ok: false,
         status: response.status,
@@ -103,7 +129,8 @@ class Fetcher {
       }
     }
 
-    if (response.headers.get("content-type").indexOf("json") >= 0) {
+    const contentType = response.headers.get("content-type") || ""
+    if (contentType.includes("json")) {
       let resp = await response.json()
       resp = null_to_undefined(resp)
 

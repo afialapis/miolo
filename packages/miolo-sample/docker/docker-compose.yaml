@@ -1,3 +1,7 @@
+# Usage (from docker/ directory):
+#   docker compose --env-file ../.env up -d
+# Ensure MIOLO_DB_PASSWORD and MIOLO_REDIS_PASSWORD are set in ../.env before starting.
+
 services:
   redis:
     # Redis info
@@ -6,7 +10,7 @@ services:
     #    Info: https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/
     #  Ensure No-Replica mode: "--replicaof no one --maxmemory-policy noeviction"
     #    Info: https://awstip.com/fixing-intermittent-read-only-replica-issues-in-redis-with-docker-compose-2ae7c3821be8
-    image: redis:latest
+    image: redis:7-alpine
     container_name: redis
     restart: "unless-stopped"
     ports:
@@ -17,29 +21,49 @@ services:
       - /etc/timezone:/etc/timezone:ro
     networks:
       - afialapis-app-network
-    command: redis-server --save 60 1 --replicaof no one --maxmemory-policy noeviction
-  
+    environment:
+      MIOLO_REDIS_PASSWORD: ${MIOLO_REDIS_PASSWORD:?Set MIOLO_REDIS_PASSWORD in .env}
+    command:
+      - sh
+      - -c
+      - 'exec redis-server --save 60 1 --replicaof no one --maxmemory-policy noeviction --requirepass "$$MIOLO_REDIS_PASSWORD"'
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$MIOLO_REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
   postgres:
     # Postgres info
     #  Important! Disallow external access: "127.0.0.1:5432"
     #  Important! PGDATA needs to point to a subfolder
     #    Info: https://hub.docker.com/_/postgres
-    image: postgres:13
+    image: postgres:17-alpine
     container_name: postgres
     restart: "unless-stopped"
     #shm_size: 1gb
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
-      - /postgres_data:/var/lib/postgresql/data/
+      - postgres_data:/var/lib/postgresql/data
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
     networks:
       - afialapis-app-network
     environment:
-      POSTGRES_PASSWORD: "postgres"
-      POSTGRES_USER: "postgres"
+      POSTGRES_USER: ${MIOLO_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${MIOLO_DB_PASSWORD:?Set MIOLO_DB_PASSWORD in .env}
+      POSTGRES_DB: ${MIOLO_DB_DATABASE:-miolo-sample}
       PGDATA: /var/lib/postgresql/data/pgdata
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER:-postgres}"']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
 
   miolo-sample:
     build:
@@ -48,9 +72,13 @@ services:
     container_name: miolo-sample
     working_dir: /miolo-sample
     volumes:
-      - ..:/miolo-sample
+      - ../src:/miolo-sample/src:ro
+      - ../build:/miolo-sample/build
+      - ../package.json:/miolo-sample/package.json:ro
+      - ../.env:/miolo-sample/.env:ro
+      - miolo_node_modules:/miolo-sample/node_modules
       - /var/ipsum:/var/ipsum
-      - /var/lib/GeoIP:/var/lib/GeoIP
+      - /var/lib/GeoIP:/var/lib/GeoIP:ro
       - /var/log/afialapis:/var/log/afialapis
       #- /var/run/sendmail:/var/run/sendmail
       - /etc/localtime:/etc/localtime:ro
@@ -58,14 +86,21 @@ services:
     expose:
       - "8001"
     depends_on:
-      - redis
-      - postgres
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
     networks:
       - afialapis-app-network
     environment:
+      NODE_ENV: production
       IS_DOCKER: "true"
       REDIS_HOST: redis
       REDIS_PORT: 6379
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: "unless-stopped"
     command:
       /usr/bin/tail -f /dev/null # keep container alive
@@ -77,3 +112,4 @@ networks:
 volumes:
   redis_data:
   postgres_data:
+  miolo_node_modules:

@@ -1,4 +1,6 @@
-import { useCallback } from "react"
+import { useCallback, useMemo } from "react"
+
+const SSR_CACHE_PREFIX = "ssr-cache-"
 
 const _makeSerializable = (obj) => {
   try {
@@ -8,13 +10,41 @@ const _makeSerializable = (obj) => {
   }
 }
 
-export default function useIndexedDb(name, logger, cache, ttl, paramsKey = undefined) {
+export function buildSsrCacheKey(name, userId = undefined) {
+  const scope = userId !== undefined && userId !== null ? `u${userId}` : "anon"
+  return `${SSR_CACHE_PREFIX}${scope}-${name}`
+}
+
+export async function clearSsrCache() {
+  if (typeof window === "undefined") {
+    return
+  }
+  try {
+    const { keys, del } = await import("idb-keyval")
+    const allKeys = await keys()
+    const ssrKeys = allKeys.filter((k) => typeof k === "string" && k.startsWith(SSR_CACHE_PREFIX))
+    await Promise.all(ssrKeys.map((k) => del(k)))
+  } catch (_) {
+    // Ignore IndexedDB errors (e.g. private browsing restrictions)
+  }
+}
+
+export default function useIndexedDb(
+  name,
+  logger,
+  cache,
+  ttl,
+  paramsKey = undefined,
+  userId = undefined
+) {
+  const cacheKey = useMemo(() => buildSsrCacheKey(name, userId), [name, userId])
+
   const cacheInvalidate = useCallback(async () => {
     if (typeof window !== "undefined") {
       const { del } = await import("idb-keyval")
-      await del(`ssr-cache-${name}`)
+      await del(cacheKey)
     }
-  }, [name])
+  }, [cacheKey])
 
   const cacheSet = useCallback(
     async (data) => {
@@ -22,7 +52,7 @@ export default function useIndexedDb(name, logger, cache, ttl, paramsKey = undef
         if (typeof window !== "undefined") {
           try {
             const { set } = await import("idb-keyval")
-            await set(`ssr-cache-${name}`, {
+            await set(cacheKey, {
               data: _makeSerializable(data),
               ts: Date.now(),
               paramsKey
@@ -33,7 +63,7 @@ export default function useIndexedDb(name, logger, cache, ttl, paramsKey = undef
         }
       }
     },
-    [logger, cache, name, paramsKey]
+    [logger, cache, cacheKey, name, paramsKey]
   )
 
   const cacheGet = useCallback(async () => {
@@ -41,7 +71,7 @@ export default function useIndexedDb(name, logger, cache, ttl, paramsKey = undef
       if (typeof window !== "undefined") {
         try {
           const { get } = await import("idb-keyval")
-          const cached = await get(`ssr-cache-${name}`)
+          const cached = await get(cacheKey)
           if (cached && cached.data !== undefined) {
             if (cached.paramsKey !== paramsKey) {
               return [null, false]
@@ -55,7 +85,7 @@ export default function useIndexedDb(name, logger, cache, ttl, paramsKey = undef
       }
     }
     return [null, false]
-  }, [logger, cache, name, ttl, paramsKey])
+  }, [logger, cache, cacheKey, name, ttl, paramsKey])
 
   return {
     cacheInvalidate,

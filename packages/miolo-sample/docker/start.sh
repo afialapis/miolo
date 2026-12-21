@@ -12,7 +12,7 @@ if docker ps --filter "name=^/${CONTAINER_NAME}$" --format '{{.Status}}' | grep 
 fi
 
 echo "[$CONTAINER_NAME] Starting container..."
-docker compose start "$CONTAINER_NAME"
+docker compose --env-file ../.env start "$CONTAINER_NAME"
 
 echo "[$CONTAINER_NAME] Waiting for container to be ready..."
 while ! docker ps --filter "name=^/${CONTAINER_NAME}$" --format '{{.Status}}' | grep -q 'Up'; do
@@ -20,5 +20,5 @@ while ! docker ps --filter "name=^/${CONTAINER_NAME}$" --format '{{.Status}}' | 
 done
 
 echo "[$CONTAINER_NAME] Starting app..."
-docker compose exec -d "$CONTAINER_NAME" npm run start
+docker compose --env-file ../.env exec -d "$CONTAINER_NAME" npm run start
 

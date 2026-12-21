@@ -16,8 +16,8 @@ if docker ps --filter "name=^/${CONTAINER_NAME}$" --format '{{.Status}}' | grep 
 fi
 
 echo "[$CONTAINER_NAME] Resetting container ($CONTAINER_NAME)..."
-docker compose up --build -d "$CONTAINER_NAME"
-docker compose up --force-recreate --no-deps -d "$CONTAINER_NAME"
+docker compose --env-file ../.env up --build -d "$CONTAINER_NAME"
+docker compose --env-file ../.env up --force-recreate --no-deps -d "$CONTAINER_NAME"
 
 echo "[$CONTAINER_NAME] Waiting for container to be ready..."
 while ! docker ps --filter "name=^/${CONTAINER_NAME}$" --format '{{.Status}}' | grep -q 'Up'; do
@@ -25,8 +25,8 @@ while ! docker ps --filter "name=^/${CONTAINER_NAME}$" --format '{{.Status}}' | 
 done
 
 echo "[$CONTAINER_NAME] Installing dependencies..."
-docker compose exec "$CONTAINER_NAME" npm i
+docker compose --env-file ../.env exec "$CONTAINER_NAME" npm i
 
 echo "[$CONTAINER_NAME] Starting app..."
-docker compose exec -d "$CONTAINER_NAME" npm run start
+docker compose --env-file ../.env exec -d "$CONTAINER_NAME" npm run start
 

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import fs from "node:fs"
 import http from "node:http"
+import os from "node:os"
+import path from "node:path"
 import test from "node:test"
 import { bodyParser } from "@koa/bodyparser"
 import Router from "@koa/router"
@@ -7,6 +11,9 @@ import Koa from "koa"
 import passport from "koa-passport"
 import { io as ioClient } from "socket.io-client"
 
+import createBin from "../bin/prod-bin/create-bin.mjs"
+import { pidFileCreate, pidFilePathFor, pidFileRead, pidFileRemove } from "../bin/run/pid.mjs"
+import stopServer from "../bin/run/stop.mjs"
 import make_config_defaults from "../src/config/defaults.mjs"
 import { is_unsafe_session_secret, resolve_session_secret } from "../src/config/secret.mjs"
 import { ipsum_set_ips } from "../src/engines/cron/ipsum.mjs"
@@ -14,7 +21,12 @@ import buildErrorEmailBody from "../src/engines/logger/buildErrorEmailBody.mjs"
 import { mask_secret_id, safe_stringify_redacted } from "../src/engines/logger/redact.mjs"
 import Parser from "../src/engines/parser/Parser.mjs"
 import { init_socket } from "../src/engines/socket/index.mjs"
-import { miolo_crypt } from "../src/index.mjs"
+import {
+  miolo_crypt,
+  miolo_db_make_filter,
+  miolo_escape_ilike,
+  miolo_schemas
+} from "../src/index.mjs"
 import { init_basic_auth_middleware } from "../src/middleware/auth/basic.mjs"
 import { init_guest_auth_middleware } from "../src/middleware/auth/guest.mjs"
 import { init_passport_auth_middleware } from "../src/middleware/auth/passport/index.mjs"
@@ -1755,6 +1767,167 @@ test("security fixes: SSR context escaping and CRUD distinct validation", async 
       assert.match(miolo_crypt.sha256(tok), /^[0-9a-f]{64}$/)
       assert.strictEqual(miolo_crypt.generateRandomPassword().length, 18)
       assert.strictEqual(miolo_crypt.generateRandomPassword(24).length, 24)
+    }
+  )
+
+  await suite.test(
+    "miolo_db_make_filter enforces field allowlist, validates SQL identifiers/ops, escapes ILIKE, and miolo_schemas exposes Joi presets",
+    () => {
+      // 1. Requires non-empty options.fields allowlist
+      assert.throws(() => miolo_db_make_filter({ id: 1 }), /allowlist is required/)
+      assert.throws(
+        () => miolo_db_make_filter({ id: 1 }, {}, { fields: [] }),
+        /allowlist is required/
+      )
+
+      // 2. Rejects invalid field names, aliases, operators, and coalesce defaults
+      assert.throws(
+        () => miolo_db_make_filter({ id: 1 }, {}, { fields: ["id; DROP TABLE todo"] }),
+        /Invalid SQL field/
+      )
+      assert.throws(
+        () =>
+          miolo_db_make_filter(
+            { id: 1 },
+            { id: { alias: "t.id; DROP TABLE todo" } },
+            { fields: ["id"] }
+          ),
+        /Invalid SQL alias/
+      )
+      assert.throws(
+        () => miolo_db_make_filter({ id: 1 }, { id: { op: "= 1 OR 1=1 --" } }, { fields: ["id"] }),
+        /Disallowed SQL operator/
+      )
+      assert.throws(
+        () =>
+          miolo_db_make_filter(
+            { done: false },
+            { done: { coalesce: "FALSE); DROP TABLE todo;--" } },
+            { fields: ["done"] }
+          ),
+        /Invalid coalesce default/
+      )
+
+      // 3. Silently ignores keys not in options.fields (prevents SQL injection via extra keys)
+      const [whereSafe, valsSafe] = miolo_db_make_filter(
+        { id: 5, "1=1 OR id": 999, ignored: "x" },
+        {},
+        { fields: ["id"] }
+      )
+      assert.strictEqual(whereSafe, " WHERE id = $1")
+      assert.deepStrictEqual(valsSafe, [5])
+
+      // 4. Boolean first clause + second parameterized clause (no duplicate WHERE) + coalesce: false
+      const [whereBool, valsBool] = miolo_db_make_filter(
+        { done: false, description: "100%_test\\path", created_by: 7 },
+        {
+          done: { alias: "t.done", coalesce: false },
+          description: { alias: "t.description", contains: true },
+          created_by: { alias: "t.created_by" }
+        },
+        { fields: ["done", "description", "created_by"] }
+      )
+      assert.strictEqual(
+        whereBool,
+        " WHERE COALESCE(t.done, FALSE) IS FALSE AND t.description ILIKE $1 ESCAPE '\\' AND t.created_by = $2"
+      )
+      assert.deepStrictEqual(valsBool, ["%100\\%\\_test\\\\path%", 7])
+      assert.strictEqual(miolo_escape_ilike("a%b_c\\d"), "a\\%b\\_c\\\\d")
+
+      // 5. Array IN ($N:csv), empty array guard, and startWithWhere: false
+      const [whereArr, valsArr] = miolo_db_make_filter(
+        { id: [1, 2, 3], empty_ids: [] },
+        {},
+        { fields: ["id", "empty_ids"], startWithWhere: false }
+      )
+      assert.strictEqual(whereArr, " AND id IN ($1:csv) AND empty_ids IS NULL AND 1 = 0")
+      assert.deepStrictEqual(valsArr, [[1, 2, 3]])
+
+      // 6. miolo_schemas is frozen and validates common Joi presets
+      assert.strictEqual(Object.isFrozen(miolo_schemas), true)
+      assert.strictEqual(miolo_schemas.req_int.validate(42).value, 42)
+      assert.ok(miolo_schemas.req_int.validate(undefined).error)
+      assert.strictEqual(miolo_schemas.opt_int.validate(null).value, undefined)
+      assert.strictEqual(miolo_schemas.opt_int_null.validate(null).value, null)
+      assert.strictEqual(miolo_schemas.req_str.validate("abc").value, "abc")
+      assert.ok(miolo_schemas.req_str.validate("").error)
+      assert.strictEqual(miolo_schemas.bool_false.validate(undefined).value, false)
+      assert.strictEqual(miolo_schemas.bool_true.validate(undefined).value, true)
+      assert.strictEqual(miolo_schemas.bool_null.validate(null).value, null)
+    }
+  )
+
+  await suite.test(
+    "PID file uses private 0700 dir, blocks symlinks/traversal/invalid PIDs, stop sends SIGTERM, and create-bin escapes names",
+    async (t) => {
+      const prevPidDir = process.env.MIOLO_PID_DIR
+      const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "miolo-other03-"))
+      const pidDir = path.join(tmpBase, "pids")
+      process.env.MIOLO_PID_DIR = pidDir
+
+      t.after(() => {
+        if (prevPidDir === undefined) delete process.env.MIOLO_PID_DIR
+        else process.env.MIOLO_PID_DIR = prevPidDir
+        fs.rmSync(tmpBase, { recursive: true, force: true })
+      })
+
+      // 1. Path traversal in appName is sanitized inside pidDir with 0700 perms
+      const pidPath = pidFilePathFor("../../etc/passwd")
+      assert.strictEqual(path.dirname(pidPath), pidDir)
+      assert.strictEqual(fs.statSync(pidDir).mode & 0o777, 0o700)
+
+      // 2. Create, read, and remove PID file
+      const createdPid = pidFileCreate("my-app")
+      assert.strictEqual(createdPid, process.pid)
+      assert.strictEqual(pidFileRead("my-app"), process.pid)
+      assert.strictEqual(fs.statSync(pidFilePathFor("my-app")).mode & 0o777, 0o600)
+      pidFileRemove("my-app")
+      assert.strictEqual(fs.existsSync(pidFilePathFor("my-app")), false)
+
+      // 3. Rejects invalid / unsafe PID values (0, 1, negative, non-numeric)
+      for (const badPid of ["0", "1", "-5", "123;rm -rf /", "abc"]) {
+        fs.writeFileSync(pidFilePathFor("bad-app"), badPid, "utf8")
+        assert.throws(() => pidFileRead("bad-app"))
+      }
+
+      // 4. Rejects symlink PID files
+      const targetFile = path.join(tmpBase, "target.txt")
+      fs.writeFileSync(targetFile, "99999", "utf8")
+      fs.symlinkSync(targetFile, pidFilePathFor("sym-app"))
+      assert.throws(() => pidFileRead("sym-app"))
+      assert.throws(() => pidFileCreate("sym-app"))
+
+      // 5. stop() sends SIGTERM first and cleans up PID file
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: "ignore"
+      })
+      const exitPromise = new Promise((resolve) => {
+        child.once("exit", (code, signal) => resolve({ code, signal }))
+      })
+      fs.writeFileSync(pidFilePathFor("child-app"), String(child.pid), "utf8")
+
+      const stopRes = await stopServer("child-app")
+      const exitInfo = await exitPromise
+      assert.strictEqual(stopRes, 1)
+      assert.strictEqual(exitInfo.signal, "SIGTERM")
+      assert.strictEqual(fs.existsSync(pidFilePathFor("child-app")), false)
+
+      // 6. create-bin escapes quotes/metacharacters using JSON.stringify
+      const prevCwd = process.cwd()
+      const binWorkDir = path.join(tmpBase, "bin-work")
+      const srvDest = "build/server"
+      fs.mkdirSync(path.join(binWorkDir, srvDest), { recursive: true })
+      process.chdir(binWorkDir)
+      try {
+        await createBin("evil'); process.exit(99); //", srvDest, "node.bundle.mjs")
+      } finally {
+        process.chdir(prevCwd)
+      }
+
+      const genStart = fs.readFileSync(path.join(binWorkDir, srvDest, "start.mjs"), "utf8")
+      const genStop = fs.readFileSync(path.join(binWorkDir, srvDest, "stop.mjs"), "utf8")
+      assert.ok(genStart.includes(`appName = ${JSON.stringify("evil'); process.exit(99); //")}`))
+      assert.ok(genStop.includes(`appName = ${JSON.stringify("evil'); process.exit(99); //")}`))
     }
   )
 })

@@ -1,9 +1,11 @@
 import Joi from "joi"
-import { with_miolo_input_schema } from "miolo"
-import { bool_null, opt_int, opt_str_null } from "#server/utils/schema.mjs"
+import { miolo_schemas, with_miolo_input_schema } from "miolo"
+
+const { bool_null, opt_int, opt_str_null } = miolo_schemas
 
 async function _db_todo_upsave(ctx, params) {
-  ctx.miolo.logger.verbose(`[db_todo_upsave] id: ${params?.id || "new"}`)
+  const uid = ctx?.session?.user?.id
+  ctx.miolo.logger.verbose(`[db_todo_upsave] id: ${params?.id || "new"} (uid: ${uid ?? "sys"})`)
 
   const conn = await ctx.miolo.db.get_connection()
   // TODO : handle transactions
@@ -13,10 +15,25 @@ async function _db_todo_upsave(ctx, params) {
 
   let tid = params?.id
   if (params?.id !== undefined) {
-    const nrecs = await Todo.update(params, { id: params.id }, options)
+    const updateData = {
+      ...params,
+      ...(uid !== undefined ? { last_update_by: uid } : {})
+    }
+    const whereFilter = {
+      id: params.id,
+      ...(uid !== undefined ? { created_by: uid } : {})
+    }
+    const nrecs = await Todo.update(updateData, whereFilter, options)
+    if (nrecs === 0) {
+      throw new Error(`[db_todo_upsave] Todo ${params.id} not found or not allowed`)
+    }
     ctx.miolo.logger.verbose(`[db_todo_upsave] Updated ${nrecs} todos`)
   } else {
-    tid = await Todo.insert(params, options)
+    const insertData = {
+      ...params,
+      ...(uid !== undefined ? { created_by: uid, last_update_by: uid } : {})
+    }
+    tid = await Todo.insert(insertData, options)
     ctx.miolo.logger.verbose(`[db_todo_upsave] Inserted todo with id ${tid}`)
   }
 

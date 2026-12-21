@@ -8,13 +8,14 @@ import { r_change_password, r_forgot, r_reset_password, r_user_save } from "./us
 
 const auth = {
   require: true,
-  action: "redirect",
-  redirect_url: "/page/login"
+  action: "error",
+  error_code: 401
 }
 
 export default [
   {
     prefix: "api",
+    auth,
     routes: [
       {
         method: "POST",
@@ -80,6 +81,7 @@ export default [
       {
         url: "/todo/last_hours",
         method: "GET",
+        auth,
         // Passing schema on the route definition
         callback: r_todo_count_last_hours,
         schema: {

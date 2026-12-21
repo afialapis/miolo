@@ -1,5 +1,6 @@
 import { miolo_client } from "miolo-cli"
-import { useCallback, /*useEffect,*/ useState } from "react"
+import { useCallback, useEffect, useState } from "react"
+import { clearSsrCache } from "../ssr/useIndexedDb.mjs"
 import { useSsrDataOrReload } from "../ssr/useSsrDataOrReload.mjs"
 import Context from "./MioloContext.mjs"
 
@@ -26,6 +27,29 @@ import Context from "./MioloContext.mjs"
 const MioloContextProvider = ({ context, children }) => {
   const [innerContext, setInnerContext] = useState(context)
   const [mioloObj, _setMioloObj] = useState(miolo_client(context))
+
+  useEffect(() => {
+    const { fetcher } = mioloObj
+    if (typeof fetcher?.set_on_unauthorized !== "function") {
+      return
+    }
+    fetcher.set_on_unauthorized(() => {
+      clearSsrCache()
+      setInnerContext((current) => {
+        if (!current.authenticated && current.user === undefined) {
+          return current
+        }
+        return {
+          ...current,
+          user: undefined,
+          authenticated: false
+        }
+      })
+    })
+    return () => {
+      fetcher.set_on_unauthorized(undefined)
+    }
+  }, [mioloObj])
 
   /*useEffect(() => {
     setInnerContext(context)
@@ -74,6 +98,8 @@ const MioloContextProvider = ({ context, children }) => {
     const url = config.logout_url || "/logout"
     const _resp = await fetcher.post(url)
     // resp.redirected= true
+
+    await clearSsrCache()
 
     setInnerContext((current) => {
       return {

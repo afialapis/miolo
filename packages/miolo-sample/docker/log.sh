@@ -6,5 +6,5 @@ CONTAINER_NAME="${1:-miolo-sample}"
 
 cd "$SCRIPT_DIR"
 
-docker compose logs -f "$CONTAINER_NAME"
+docker compose --env-file ../.env logs -f "$CONTAINER_NAME"
 

@@ -11,7 +11,8 @@ mock.module("idb-keyval", {
     },
     del: async (key) => {
       idbStore.delete(key)
-    }
+    },
+    keys: async () => Array.from(idbStore.keys())
   }
 })
 
@@ -51,7 +52,7 @@ mock.module("react", {
   }
 })
 
-const { default: useIndexedDb } = await import("../src/ssr/useIndexedDb.mjs")
+const { default: useIndexedDb, clearSsrCache } = await import("../src/ssr/useIndexedDb.mjs")
 const { useSsrDataOrReload } = await import("../src/ssr/useSsrDataOrReload.mjs")
 
 const logger = {
@@ -118,7 +119,7 @@ test("miolo-react SSR cache improvements", async (t) => {
     assert.strictEqual(expiredMiss, false)
 
     // Legacy entry without paramsKey matches when current paramsKey is undefined
-    idbStore.set("ssr-cache-legacyKey", { data: [1, 2, 3], ts: Date.now() })
+    idbStore.set("ssr-cache-anon-legacyKey", { data: [1, 2, 3], ts: Date.now() })
     const dbLegacyMatch = useIndexedDb("legacyKey", logger, true, 60, undefined)
     const [legacyData] = await dbLegacyMatch.cacheGet()
     assert.deepStrictEqual(legacyData, [1, 2, 3])
@@ -128,6 +129,31 @@ test("miolo-react SSR cache improvements", async (t) => {
     const [legacyMiss] = await dbLegacyMiss.cacheGet()
     assert.strictEqual(legacyMiss, null)
   })
+
+  await t.test(
+    "useIndexedDb isolates cache entries per userId and clearSsrCache removes only ssr-cache-* keys",
+    async () => {
+      idbStore.clear()
+
+      const dbUser1 = useIndexedDb("todos", logger, true, 60, undefined, 1)
+      const dbUser2 = useIndexedDb("todos", logger, true, 60, undefined, 2)
+      const dbAnon = useIndexedDb("todos", logger, true, 60, undefined, undefined)
+
+      await dbUser1.cacheSet([{ id: 1, title: "Alice private" }])
+      await dbUser2.cacheSet([{ id: 2, title: "Bob private" }])
+      idbStore.set("unrelated-app-pref", { theme: "dark" })
+
+      assert.deepStrictEqual((await dbUser1.cacheGet())[0], [{ id: 1, title: "Alice private" }])
+      assert.deepStrictEqual((await dbUser2.cacheGet())[0], [{ id: 2, title: "Bob private" }])
+      assert.strictEqual((await dbAnon.cacheGet())[0], null)
+
+      await clearSsrCache()
+
+      assert.strictEqual((await dbUser1.cacheGet())[0], null)
+      assert.strictEqual((await dbUser2.cacheGet())[0], null)
+      assert.deepStrictEqual(idbStore.get("unrelated-app-pref"), { theme: "dark" })
+    }
+  )
 
   await t.test(
     "useSsrDataOrReload batches concurrent ssr-versions requests into a single socket emit",

@@ -7,8 +7,8 @@ CONTAINER_NAME="${1:-miolo-sample}"
 cd "$SCRIPT_DIR"
 
 echo "[$CONTAINER_NAME] Stopping app..."
-docker compose exec -d "$CONTAINER_NAME" npm run stop || true
+docker compose --env-file ../.env exec -d "$CONTAINER_NAME" npm run stop || true
 
 echo "[$CONTAINER_NAME] Stopping container..."
-docker compose stop "$CONTAINER_NAME"
+docker compose --env-file ../.env stop "$CONTAINER_NAME"
 

@@ -13,8 +13,8 @@ create table todo (
   last_update_by int
 );
 
-INSERT INTO todo (description, done) VALUES ('Buy milk', false);
-INSERT INTO todo (description, done) VALUES ('Buy eggs', true);
-INSERT INTO todo (description, done) VALUES ('Buy bread', false);
-INSERT INTO todo (description, done) VALUES ('Buy butter', true);
-INSERT INTO todo (description, done) VALUES ('Buy cheese', false);
+INSERT INTO todo (description, done, created_by) VALUES ('Buy milk', false, 1);
+INSERT INTO todo (description, done, created_by) VALUES ('Buy eggs', true, 1);
+INSERT INTO todo (description, done, created_by) VALUES ('Buy bread', false, 1);
+INSERT INTO todo (description, done, created_by) VALUES ('Buy butter', true, 1);
+INSERT INTO todo (description, done, created_by) VALUES ('Buy cheese', false, 1);

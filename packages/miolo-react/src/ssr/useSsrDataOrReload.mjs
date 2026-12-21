@@ -137,7 +137,15 @@ const useSsrDataOrReload = (context, miolo, name, options) => {
   // Incremented on every fetch; lets us discard responses from outdated requests
   const requestIdRef = useRef(0)
 
-  const { cacheInvalidate, cacheSet, cacheGet } = useIndexedDb(name, logger, cache, ttl, paramsKey)
+  const userId = context?.user?.id
+  const { cacheInvalidate, cacheSet, cacheGet } = useIndexedDb(
+    name,
+    logger,
+    cache,
+    ttl,
+    paramsKey,
+    userId
+  )
 
   const updateSsrData = useCallback(
     (data) => {

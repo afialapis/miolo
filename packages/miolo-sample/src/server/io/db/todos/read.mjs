@@ -1,7 +1,7 @@
 import Joi from "joi"
-import { with_miolo_input_schema } from "miolo"
-import { make_query_filter } from "#server/io/db/filter.mjs"
-import { bool_null, opt_int, opt_str_null } from "#server/utils/schema.mjs"
+import { miolo_db_make_filter, miolo_schemas, with_miolo_input_schema } from "miolo"
+
+const { bool_null, opt_int, opt_str_null } = miolo_schemas
 
 /**
  * filter: {
@@ -15,39 +15,40 @@ import { bool_null, opt_int, opt_str_null } from "#server/utils/schema.mjs"
  */
 async function _db_todo_read(ctx, { filter, options }) {
   try {
+    const uid = ctx?.session?.user?.id
+    const scopedFilter = {
+      ...(filter || {}),
+      ...(uid !== undefined ? { created_by: uid } : {})
+    }
+
     ctx.miolo.logger.verbose(
-      `[db_todo_read] Reading todos with filter: ${JSON.stringify(filter)} and options ${JSON.stringify(options)}`
+      `[db_todo_read] Reading todos with filter: ${JSON.stringify(scopedFilter)} and options ${JSON.stringify(options)}`
     )
 
     const conn = await ctx.miolo.db.get_connection()
 
-    let query = `
-      SELECT *
-        FROM todo AS t
-        *WHERE*`
-
-    if (options?.limit !== undefined) {
-      query += ` LIMIT ${options.limit}`
-    }
-
-    const [where, values] = make_query_filter(
-      filter,
+    const [where, values] = miolo_db_make_filter(
+      scopedFilter,
       {
         todo_id: { alias: "t.id" },
-        description: { op: "~*" },
-        done: { coalesce: false, alias: "COALESCE(done, false)" }
+        description: { alias: "t.description", contains: true },
+        done: { alias: "t.done", coalesce: false },
+        created_by: { alias: "t.created_by" }
       },
       {
-        fields: ["id", "todo_id", "description", "done"]
+        fields: ["id", "todo_id", "description", "done", "created_by"]
       }
     )
 
-    query = query.replace("*WHERE*", where)
+    let query = `
+      SELECT *
+        FROM todo AS t
+       ${where}`
 
-    // if (values.length == 0){
-    //   ctx.miolo.logger.warn(`[prop_detail] Some filter must be specified`)
-    //   return []
-    // }
+    if (options?.limit !== undefined) {
+      values.push(options.limit)
+      query += ` LIMIT $${values.length}`
+    }
 
     const todos = await conn.select(query, values)
 
@@ -76,7 +77,7 @@ const todo_read_schema = Joi.object({
     done: bool_null
   }),
   options: Joi.object({
-    limit: opt_int
+    limit: Joi.number().integer().min(1).max(1000).optional().empty(null)
   })
 })
 

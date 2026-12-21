@@ -1,13 +1,15 @@
 FROM node:24-alpine
 
-# Dependencies
-RUN apk add --no-cache \
-  tar \
-  openssh-client \
-  python3
+# Create app and log directories owned by the non-root node user
+RUN mkdir -p /miolo-sample /miolo-sample/node_modules /var/log/afialapis \
+  && touch /var/log/miolo-sample.log \
+  && chown -R node:node /miolo-sample /var/log/afialapis /var/log/miolo-sample.log
 
 # Workdir
 WORKDIR /miolo-sample
+
+# Drop root privileges
+USER node
 
 # Expose ports
 EXPOSE 8001

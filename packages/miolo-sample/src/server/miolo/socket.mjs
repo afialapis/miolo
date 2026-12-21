@@ -2,6 +2,7 @@ import { COMMON_CACHE_NS } from "./cache/ns.mjs"
 
 export default {
   enabled: true,
+  userRooms: true,
   namespaces: [
     {
       name: "todos-update",
