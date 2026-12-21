@@ -1,3 +1,4 @@
+import { miolo_crypt } from "../../engines/crypt/index.mjs"
 import { init_emailer_transporter } from "../../engines/emailer/index.mjs"
 import { init_logger } from "../../engines/logger/index.mjs"
 import { init_parser } from "../../engines/parser/index.mjs"
@@ -20,6 +21,7 @@ const init_context_middleware = (app, config) => {
     emailer,
     logger,
     parser,
+    crypt: miolo_crypt,
     db,
     cache,
     ssr

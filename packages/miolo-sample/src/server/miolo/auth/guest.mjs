@@ -1,3 +1,1 @@
-export default {
-  guest: {}
-}
+export default {}

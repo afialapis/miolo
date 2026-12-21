@@ -1,5 +1,5 @@
 import { intre_now } from "intre"
-import { sha512 } from "#server/utils/crypt.mjs"
+import { miolo_crypt } from "miolo"
 
 const _USER_LAST_CONN_DELAY = 5 * 1000
 let _USER_LAST_CONN_UPDATE = 0
@@ -23,7 +23,8 @@ export async function db_find_user_by_id(miolo, uid) {
     SELECT id, username, name, email, active, google_id, google_picture, 
            last_login_date, last_login_ip, login_count, last_conn_at, created_at, last_update_at
       FROM account
-     WHERE id = $1`
+     WHERE id = $1
+       AND COALESCE(active, 1) = 1`
 
   const data = await conn.select(query, [uid], options)
 
@@ -63,16 +64,28 @@ export async function db_auth_user(miolo, username, password) {
   const query = `
     SELECT id, password
       FROM account
-     WHERE username = $1`
+     WHERE username = $1
+       AND COALESCE(active, 1) = 1`
 
   const ruser = await conn.selectOne(query, [username], options)
 
-  if (ruser?.id === undefined) {
-    msg = "Usuario inexistente"
-  } else {
-    if (ruser?.password !== sha512(password, process.env.MIOLO_SESSION_SALT)) {
-      msg = "Contraseña incorrecta"
-    } else if (!Number.isNaN(ruser?.id)) {
+  if (ruser?.id !== undefined) {
+    const { valid, needsRehash } = await miolo_crypt.verifyPassword(password, ruser.password)
+
+    if (valid && !Number.isNaN(ruser?.id)) {
+      if (needsRehash) {
+        try {
+          const upgradedHash = await miolo_crypt.hashPassword(password)
+          await conn.execute("UPDATE account SET password = $1 WHERE id = $2", [
+            upgradedHash,
+            ruser.id
+          ])
+          miolo.logger.info(`[db_auth_user] Upgraded password hash to scrypt for uid ${ruser.id}`)
+        } catch (err) {
+          miolo.logger.warn(`[db_auth_user] Could not rehash password for uid ${ruser.id}: ${err}`)
+        }
+      }
+
       data = await db_find_user_by_id(miolo, ruser.id)
       msg = undefined
 
@@ -107,7 +120,8 @@ export async function db_user_find_or_create_from_google(
     SELECT id, username, name, email, active, google_id, google_picture, 
            last_login_date, last_login_ip, login_count, last_conn_at, created_at, last_update_at
       FROM account
-     WHERE google_id = $1`
+     WHERE google_id = $1
+       AND COALESCE(active, 1) = 1`
 
   const ruser = await conn.selectOne(query, [google_id], options)
 

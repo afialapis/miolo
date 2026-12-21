@@ -1,25 +1,16 @@
-import fs from "node:fs"
-import path from "node:path"
-import { fileURLToPath } from "node:url"
-import { sha512 } from "./crypt.mjs"
-
-function _loadSalt() {
-  let dir = path.dirname(fileURLToPath(import.meta.url))
-  while (dir !== path.parse(dir).root && !fs.existsSync(path.join(dir, "package.json"))) {
-    dir = path.dirname(dir)
-  }
-  const env = fs.readFileSync(path.join(dir, ".env"), "utf8")
-  return env.match(/^MIOLO_SESSION_SALT=(.*)$/m)?.[1]?.trim()
-}
+import { miolo_crypt } from "miolo"
 
 async function _pwd_for() {
   const args = process.argv.slice(2)
   const pwd = args[0]
 
-  const salt = _loadSalt()
+  if (!pwd) {
+    console.error("Usage: node pwdfor.mjs <password>")
+    process.exit(1)
+  }
 
-  const cpwd = sha512(pwd, salt)
-  console.log([salt, cpwd])
+  const cpwd = await miolo_crypt.hashPassword(pwd)
+  console.log(cpwd)
 }
 
 _pwd_for()

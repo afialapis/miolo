@@ -1,5 +1,6 @@
 import { cacheiro as miolo_cacher } from "cacheiro"
 import { miolo_db_connection_pg, miolo_db_drop_connections } from "./db-conn.mjs"
+import { miolo_crypt } from "./engines/crypt/index.mjs"
 import { init_emailer_transporter as miolo_emailer } from "./engines/emailer/index.mjs"
 import { init_logger as miolo_logger } from "./engines/logger/index.mjs"
 import { init_parser as miolo_parser } from "./engines/parser/index.mjs"
@@ -13,6 +14,7 @@ export {
   miolo,
   miolo_cacher,
   miolo_cron,
+  miolo_crypt,
   miolo_db_connection_pg,
   miolo_db_drop_connections,
   miolo_emailer,

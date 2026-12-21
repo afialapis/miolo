@@ -4,7 +4,7 @@ import { r_todo_delete, r_todo_toggle_done, r_todo_upsave } from "./todos/mod.mj
 
 import { r_todo_find, r_todo_last, r_todo_list } from "./todos/read.mjs"
 import { r_todo_count_last_hours, r_todo_insert_fake } from "./todos/special.mjs"
-import { r_change_password, r_forgot, r_user_save } from "./users/user.mjs"
+import { r_change_password, r_forgot, r_reset_password, r_user_save } from "./users/user.mjs"
 
 const auth = {
   require: true,
@@ -16,9 +16,54 @@ export default [
   {
     prefix: "api",
     routes: [
-      { method: "POST", url: "/user/forgot", callback: r_forgot },
-      { method: "POST", url: "/user/chpwd", auth, callback: r_change_password },
-      { method: "POST", url: "/user/save", auth, callback: r_user_save },
+      {
+        method: "POST",
+        url: "/user/forgot",
+        auth: { require: false },
+        callback: r_forgot,
+        schema: {
+          input: Joi.object({
+            email: Joi.string().trim().email().max(254).required()
+          })
+        }
+      },
+      {
+        method: "POST",
+        url: "/user/reset-password",
+        auth: { require: false },
+        callback: r_reset_password,
+        schema: {
+          input: Joi.object({
+            token: Joi.string().hex().length(64).required(),
+            password: Joi.string().min(8).max(256).required()
+          })
+        }
+      },
+      {
+        method: "POST",
+        url: "/user/chpwd",
+        auth,
+        callback: r_change_password,
+        schema: {
+          input: Joi.object({
+            passwords: Joi.object({
+              current: Joi.string().min(1).max(256).required(),
+              new: Joi.string().min(8).max(256).required()
+            }).required()
+          })
+        }
+      },
+      {
+        method: "POST",
+        url: "/user/save",
+        auth,
+        callback: r_user_save,
+        schema: {
+          input: Joi.object({
+            name: Joi.string().trim().min(1).max(120).required()
+          })
+        }
+      },
 
       { method: "GET", url: "/todo/list", auth, callback: r_todo_list },
       { method: "GET", url: "/todo/last", auth, callback: r_todo_last },

@@ -5,14 +5,14 @@ import useUIContext from "#cli/context/ui/useUIContext.mjs"
 import SecurityForm from "./SecurityForm.jsx"
 
 export default function Security() {
-  const { session, fetcher } = useSessionContext()
+  const { fetcher } = useSessionContext()
   const { toast } = useUIContext()
 
   const passwordChange = useCallback(
     async (pwds) => {
       try {
-        const params = { username: session.username, passwords: pwds }
-        const resp = await fetcher.post("/user/chpwd", params)
+        const params = { passwords: pwds }
+        const resp = await fetcher.post("/api/user/chpwd", params)
         if (resp.ok === true) {
           toast.success(resp.data.msg)
         } else {
@@ -24,7 +24,7 @@ export default function Security() {
         return { ok: false, error: `Error al modificar la contraseña: ${e}` }
       }
     },
-    [fetcher, session.username, toast]
+    [fetcher, toast]
   )
 
   useBreads(() => [["/", "Inicio"], ["Seguridad"]], [])

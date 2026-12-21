@@ -14,6 +14,7 @@ import buildErrorEmailBody from "../src/engines/logger/buildErrorEmailBody.mjs"
 import { mask_secret_id, safe_stringify_redacted } from "../src/engines/logger/redact.mjs"
 import Parser from "../src/engines/parser/Parser.mjs"
 import { init_socket } from "../src/engines/socket/index.mjs"
+import { miolo_crypt } from "../src/index.mjs"
 import { init_basic_auth_middleware } from "../src/middleware/auth/basic.mjs"
 import { init_guest_auth_middleware } from "../src/middleware/auth/guest.mjs"
 import { init_passport_auth_middleware } from "../src/middleware/auth/passport/index.mjs"
@@ -1698,6 +1699,62 @@ test("security fixes: SSR context escaping and CRUD distinct validation", async 
 
       assert.strictEqual(p.parse_value_obj([1, 2], false, null), null)
       assert.deepStrictEqual(p.parse_value_obj({ a: 1 }), { a: 1 })
+    }
+  )
+
+  await suite.test(
+    "miolo_crypt hashes with per-user salted scrypt, wraps legacy HMAC-SHA512, and generates tokens/passwords",
+    async () => {
+      assert.strictEqual(Object.isFrozen(miolo_crypt), true)
+
+      // 1. Per-user random salt produces distinct scrypt hashes
+      const h1 = await miolo_crypt.hashPassword("my-secret-pwd")
+      const h2 = await miolo_crypt.hashPassword("my-secret-pwd")
+      assert.notStrictEqual(h1, h2)
+      assert.strictEqual(miolo_crypt.isScryptHash(h1), true)
+
+      // Pure scrypt verifies WITHOUT legacySalt
+      assert.deepStrictEqual(await miolo_crypt.verifyPassword("my-secret-pwd", h1, undefined), {
+        valid: true,
+        needsRehash: false
+      })
+      assert.deepStrictEqual(await miolo_crypt.verifyPassword("wrong-pwd", h1, undefined), {
+        valid: false,
+        needsRehash: false
+      })
+
+      // 2. Raw legacy HMAC-SHA512 -> offline wrapped scrypt-sha512 -> triggers needsRehash on login
+      const rawLegacy = miolo_crypt.sha512("legacy-pwd", "old-salt")
+      assert.strictEqual(miolo_crypt.isRawLegacySha512Hash(rawLegacy), true)
+      assert.deepStrictEqual(
+        await miolo_crypt.verifyPassword("legacy-pwd", rawLegacy, "old-salt"),
+        {
+          valid: true,
+          needsRehash: true
+        }
+      )
+
+      const wrapped = await miolo_crypt.wrapLegacyHash(rawLegacy)
+      assert.strictEqual(miolo_crypt.isWrappedLegacyHash(wrapped), true)
+      assert.deepStrictEqual(await miolo_crypt.verifyPassword("legacy-pwd", wrapped, "old-salt"), {
+        valid: true,
+        needsRehash: true
+      })
+      assert.deepStrictEqual(await miolo_crypt.verifyPassword("wrong", wrapped, "old-salt"), {
+        valid: false,
+        needsRehash: false
+      })
+      assert.deepStrictEqual(await miolo_crypt.verifyPassword("legacy-pwd", wrapped, undefined), {
+        valid: false,
+        needsRehash: false
+      })
+
+      // 3. Token, SHA-256, and unbiased random password helpers
+      const tok = miolo_crypt.generateToken(32)
+      assert.match(tok, /^[0-9a-f]{64}$/)
+      assert.match(miolo_crypt.sha256(tok), /^[0-9a-f]{64}$/)
+      assert.strictEqual(miolo_crypt.generateRandomPassword().length, 18)
+      assert.strictEqual(miolo_crypt.generateRandomPassword(24).length, 24)
     }
   )
 })
