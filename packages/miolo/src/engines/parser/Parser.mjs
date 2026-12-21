@@ -1,28 +1,39 @@
 const INT_RE = /^[+-]?\d+$/
 
+function _parseError(message) {
+  const err = new Error(message)
+  err.status = 400
+  err.expose = true
+  return err
+}
+
 export default class Parser {
   parse_value_str(v, required = false, def = undefined) {
-    if (v === null || v === undefined) {
+    if (
+      v === null ||
+      v === undefined ||
+      (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean")
+    ) {
       if (required) {
-        throw `Wrong str value passed: ${v}`
+        throw _parseError(`Wrong str value passed: ${typeof v}`)
       }
       return def
     }
 
-    return v.toString()
+    return String(v)
   }
 
   parse_field_str(fields, name, required = false, def = undefined) {
-    if (!fields || typeof fields !== "object" || !(name in fields)) {
+    if (!fields || typeof fields !== "object" || !Object.hasOwn(fields, name)) {
       if (required) {
-        throw `Expected str value not passed for ${name}`
+        throw _parseError(`Expected str value not passed for ${name}`)
       }
       return def
     }
     try {
       return this.parse_value_str(fields[name], required, def)
     } catch (e) {
-      throw `parse_field_str() Error for ${name}: ${e}`
+      throw _parseError(`parse_field_str() Error for ${name}: ${e?.message || e}`)
     }
   }
 
@@ -42,7 +53,7 @@ export default class Parser {
 
     if (Number.isNaN(vi)) {
       if (required) {
-        throw `Wrong int value passed: ${v}`
+        throw _parseError(`Wrong int value passed: ${v}`)
       }
       return def
     }
@@ -51,16 +62,16 @@ export default class Parser {
   }
 
   parse_field_int(fields, name, required = false, def = undefined) {
-    if (!fields || typeof fields !== "object" || !(name in fields)) {
+    if (!fields || typeof fields !== "object" || !Object.hasOwn(fields, name)) {
       if (required) {
-        throw `Expected int value not passed for ${name}`
+        throw _parseError(`Expected int value not passed for ${name}`)
       }
       return def
     }
     try {
       return this.parse_value_int(fields[name], required, def)
     } catch (e) {
-      throw `parse_field_int() Error for ${name}: ${e}`
+      throw _parseError(`parse_field_int() Error for ${name}: ${e?.message || e}`)
     }
   }
 
@@ -80,7 +91,7 @@ export default class Parser {
 
     if (Number.isNaN(vf)) {
       if (required) {
-        throw `Wrong float value passed: ${v}`
+        throw _parseError(`Wrong float value passed: ${v}`)
       }
       return def
     }
@@ -89,16 +100,16 @@ export default class Parser {
   }
 
   parse_field_float(fields, name, required = false, def = undefined) {
-    if (!fields || typeof fields !== "object" || !(name in fields)) {
+    if (!fields || typeof fields !== "object" || !Object.hasOwn(fields, name)) {
       if (required) {
-        throw `Expected float value not passed for ${name}`
+        throw _parseError(`Expected float value not passed for ${name}`)
       }
       return def
     }
     try {
       return this.parse_value_float(fields[name], required, def)
     } catch (e) {
-      throw `parse_field_float() Error for ${name}: ${e}`
+      throw _parseError(`parse_field_float() Error for ${name}: ${e?.message || e}`)
     }
   }
 
@@ -110,36 +121,36 @@ export default class Parser {
       return false
     }
     if (required) {
-      throw `Wrong bool value passed: ${v}`
+      throw _parseError(`Wrong bool value passed: ${v}`)
     }
 
     return def
   }
 
   parse_field_bool(fields, name, required = false, def = undefined) {
-    if (!fields || typeof fields !== "object" || !(name in fields)) {
+    if (!fields || typeof fields !== "object" || !Object.hasOwn(fields, name)) {
       if (required) {
-        throw `Expected bool value not passed for ${name}`
+        throw _parseError(`Expected bool value not passed for ${name}`)
       }
       return def
     }
     try {
       return this.parse_value_bool(fields[name], required, def)
     } catch (e) {
-      throw `parse_field_bool() Error for ${name}: ${e}`
+      throw _parseError(`parse_field_bool() Error for ${name}: ${e?.message || e}`)
     }
   }
 
   parse_value_obj(v, required = false, def = undefined) {
     if (v === null || v === undefined || typeof v !== "object" || Array.isArray(v)) {
       if (required) {
-        throw `Wrong obj value passed: ${v}`
+        throw _parseError(`Wrong obj value passed: ${typeof v}`)
       }
       return def
     }
     if (Object.keys(v).length === 0) {
       if (required) {
-        throw `Empty obj value passed: ${v}`
+        throw _parseError("Empty obj value passed")
       }
       return def
     }
@@ -148,16 +159,16 @@ export default class Parser {
   }
 
   parse_field_obj(fields, name, required = false, def = undefined) {
-    if (!fields || typeof fields !== "object" || !(name in fields)) {
+    if (!fields || typeof fields !== "object" || !Object.hasOwn(fields, name)) {
       if (required) {
-        throw `Expected obj value not passed for ${name}`
+        throw _parseError(`Expected obj value not passed for ${name}`)
       }
       return def
     }
     try {
       return this.parse_value_obj(fields[name], required, def)
     } catch (e) {
-      throw `parse_field_obj() Error for ${name}: ${e}`
+      throw _parseError(`parse_field_obj() Error for ${name}: ${e?.message || e}`)
     }
   }
 }

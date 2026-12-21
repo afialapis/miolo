@@ -1,107 +1,79 @@
 ---
 name: miolo-auth
-description: Authentication configuration and strategies for miolo applications. Use when implementing, modifying, or troubleshooting authentication, configuring auth strategies (passport, basic, guest), or setting up user sessions.
+description: Authentication configuration and strategies for miolo applications. Use when implementing, modifying, or troubleshooting authentication, configuring auth strategies (passport, basic, guest), hashing passwords with miolo_crypt, or setting up user sessions.
 ---
 
 # Miolo Authentication
 
-Authentication configuration and strategies for miolo applications.
+Authentication configuration, password cryptography, and session strategies for miolo applications.
 
 ## Authentication Strategies
 
-Miolo supports multiple built-in authentication strategies:
+Miolo supports three built-in authentication strategies in `src/server/miolo/auth/`:
 
-```
-src/server/miolo/auth/
-├── passport.mjs       # Passport-based auth (local + OAuth2)
-├── basic.mjs          # HTTP Basic authentication
-└── guest.mjs          # Guest/anonymous access
-```
+- `passport.mjs` — Recommended: Passport.js with **local (username/password)** and optional **Google OAuth2** + server-side Redis sessions.
+- `basic.mjs` — HTTP Basic authentication (optional path-scoped prefixes).
+- `guest.mjs` — Signed HS256 JWT guest tokens in HttpOnly cookies.
 
-## Configuring Authentication
-
-Authentication is configured in `src/server/miolo/index.mjs`:
+Configured in `src/server/miolo/index.mjs`:
 
 ```javascript
-import passport from './auth/passport.mjs'
-// or: import auth from './auth/basic.mjs'
-// or: import auth from './auth/guest.mjs'
+import passport from "./auth/passport.mjs"
+// or: import basic from "./auth/basic.mjs"
+// or: import guest from "./auth/guest.mjs"
 
 export default {
   auth: {
-    passport  // Enables Passport.js with local + Google OAuth2
-  },
-  // ... other config
+    passport
+  }
 }
 ```
 
+> **Note:** Export the strategy options directly (do **not** nest `{ basic: { ... } }` inside `auth/basic.mjs`).
+
+---
+
 ## Passport Strategy (Recommended)
 
-Unified authentication using Passport.js supporting both **local (username/password)** and **Google OAuth2**.
+Miolo uses **async callbacks returning values or `[user, msg]` tuples** (not Passport's legacy `done(err, user)` callback style). Each app gets an isolated `KoaPassport` instance registered once at startup.
 
 **File:** `src/server/miolo/auth/passport.mjs`
 
 ```javascript
-import { db_find_user_by_id, db_auth_user, 
-         db_user_find_or_create_from_google } from '#server/io/db/users/auth.mjs'
+import {
+  db_auth_user,
+  db_find_user_by_id,
+  db_user_find_or_create_from_google
+} from "#server/io/db/users/auth.mjs"
 
-const get_user_id = (user, done, ctx) => {
-  const uid = user?.id
-  if (uid != undefined) {
-    return done(null, uid)
-  } else {
-    const err = new Error('User id is undefined')
-    return done(err, null)
-  }
+const get_user_id = async (user, _ctx) => user?.id
+
+const find_user_by_id = async (id, ctx) => {
+  return await db_find_user_by_id(ctx.miolo, id)
 }
 
-const find_user_by_id = (id, done, ctx) => {
-  ctx.miolo.logger.debug(`[auth] find_user_by_id() - Searching user id ${id}`)
-  db_find_user_by_id(ctx.miolo, id).then(user => {
-    if (user == undefined) {
-      const err = new Error('User not found')
-      return done(err, null)
-    } else {
-      return done(null, user)
-    }
-  })
+const local_auth_user = async (username, password, ctx) => {
+  const [user, msg] = await db_auth_user(ctx.miolo, username, password)
+  return [user, msg]
 }
 
-const local_auth_user = (username, password, done, ctx) => {
-  ctx.miolo.logger.debug(`[auth][local] Checking credentials for ${username}`)
-  
-  db_auth_user(ctx.miolo, username, password).then(([user, msg]) => {
-    if (user == undefined) {
-      const err = new Error(msg)
-      return done(err, null)
-    } else {
-      return done(null, user)
-    }
-  })
-}
-
-const google_auth_user = async (accessToken, refreshToken, profile, done, ctx) => {
+const google_auth_user = async (_accessToken, _refreshToken, profile, ctx) => {
   try {
     const google_id = profile.id
     const email = profile.emails?.[0]?.value
     const name = profile.displayName
     const google_picture = profile.photos?.[0]?.value
 
-    ctx.miolo.logger.info(`[auth][google] Authenticated user: ${email}`)
-
-    return db_user_find_or_create_from_google(
-      ctx.miolo, email, name, google_id, google_picture
-    ).then(([user, msg]) => {
-      if (user == undefined) {
-        const err = new Error(msg)
-        return done(err, null)
-      } else {
-        return done(null, user)
-      }
-    })
+    return await db_user_find_or_create_from_google(
+      ctx.miolo,
+      email,
+      name,
+      google_id,
+      google_picture
+    )
   } catch (error) {
-    ctx.miolo.logger.error(`[auth][google] Error: ${error}`)
-    return done(error, null)
+    ctx.miolo.logger.error(`[auth][google] Error preparing db user: ${error}`)
+    return [undefined, "Authentication failed"]
   }
 }
 
@@ -109,302 +81,105 @@ export default {
   get_user_id,
   find_user_by_id,
   local_auth_user,
-  local_url_login: '/login',
-  local_url_logout: '/logout',
+  local_url_login: "/login",
+  local_url_logout: "/logout",
   local_url_login_redirect: undefined,
-  local_url_logout_redirect: '/',
+  local_url_logout_redirect: "/",
+
+  // Google OAuth2 routes are only registered when google_client_id is set
   google_auth_user,
   google_client_id: process.env.MIOLO_AUTH_GOOGLE_CLIENT_ID,
   google_client_secret: process.env.MIOLO_AUTH_GOOGLE_CLIENT_SECRET,
-  google_url_login: '/auth/google',
-  google_url_callback: process.env.MIOLO_AUTH_GOOGLE_CALLBACK_URL || '/auth/google/callback',
-  google_url_logout: '/logout',
-  google_url_logout_redirect: '/'
+  google_url_login: "/auth/google",
+  google_url_callback: process.env.MIOLO_AUTH_GOOGLE_CALLBACK_URL || "/auth/google/callback",
+  google_url_logout: "/logout",
+  google_url_logout_redirect: "/",
+
+  // Optional lifecycle hooks
+  after_login_callback: (ctx) => {
+    ctx.miolo.logger.info(
+      `[after login] User ${ctx.session?.user?.id} authenticated via ${ctx.session.auth_method}`
+    )
+  },
+  after_session_cookie_callback: (ctx) => {
+    ctx.miolo.logger.info(`[after session cookie] User ${ctx.session?.user?.id} resumed session`)
+  },
+  before_logout_callback: (ctx) => {
+    ctx.miolo.logger.info(`[before logout] User ${ctx.session?.user?.id} logging out`)
+  }
 }
 ```
 
-### Passport Configuration Elements
+### Built-in Passport Security Guarantees
 
-#### Common Functions
-- `get_user_id(user, done, ctx)` - Extracts user ID for session storage
-- `find_user_by_id(id, done, ctx)` - Retrieves user by ID (session deserialization)
+- **Session fixation protection:** `ctx.session` is wiped and its `externalKey` is rotated on every login (and `ctx.sessionId` is refreshed before `after_login_callback`).
+- **Complete POST-only logout:** `POST /logout` (never `GET`) calls `await ctx.logout()`, sets `ctx.session = null`, destroys the session in Redis, expires cookies, and immediately disconnects any Socket.IO connections bound to that session.
+- **No zombie sessions:** Failed logins do not persist empty sessions into Redis and never expose internal exceptions or stack traces to clients.
+- **Google OAuth2 CSRF & Open Redirect protection:** Generates a single-use 32-byte random `state` nonce with a 10-minute TTL, verifies it with `timingSafeEqual`, and sanitizes all redirects to relative paths.
+- **Brute-force rate limiting:** `POST /login` (case- and trailing-slash-normalized) is automatically protected by a stricter rate limit (`MIOLO_RATELIMIT_AUTH_MAX=20` per `15m`). Add extra sensitive POST endpoints (like `/api/user/forgot`) via `http.ratelimit.auth.paths`.
+- **Multi-instance consistency:** When `cache.default.type` is `"combined"`, the session store automatically forces `"redis"` so logouts and revocations take effect immediately across all instances.
 
-#### Local Authentication (Username/Password)
-- `local_auth_user(username, password, done, ctx)` - Validates credentials
-- `local_url_login` - Login endpoint (default: `/login`)
-- `local_url_logout` - Logout endpoint (default: `/logout`)
-- `local_url_login_redirect` - Redirect after login (optional)
-- `local_url_logout_redirect` - Redirect after logout (default: `/`)
-
-#### Google OAuth2 Authentication
-- `google_auth_user(accessToken, refreshToken, profile, done, ctx)` - Handles Google profile
-- `google_client_id` - Google OAuth2 client ID (from env)
-- `google_client_secret` - Google OAuth2 client secret (from env)
-- `google_url_login` - OAuth initiation endpoint (default: `/auth/google`)
-- `google_url_callback` - OAuth callback endpoint (from env or `/auth/google/callback`)
-- `google_url_logout` - Logout endpoint (default: `/logout`)
-- `google_url_logout_redirect` - Redirect after logout (default: `/`)
-
-### Environment Variables
-
-**Required for Google OAuth2 (.env):**
-```
-MIOLO_AUTH_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
-MIOLO_AUTH_GOOGLE_CLIENT_SECRET=your-client-secret
-MIOLO_AUTH_GOOGLE_CALLBACK_URL=http://localhost:8001/auth/google/callback
-```
-
-**Session configuration:**
-```
-MIOLO_SESSION_SALT=your-random-salt-here
-MIOLO_SESSION_SECRET=your-session-secret
-MIOLO_SESSION_SAME_SITE=lax  # Required for Google OAuth2
-```
-
-### Google Cloud Console Setup
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a project or select existing one
-3. Enable Google+ API
-4. Create OAuth 2.0 credentials:
-   - Application type: Web application
-   - Authorized JavaScript origins: `http://localhost:8001`
-   - Authorized redirect URIs: `http://localhost:8001/auth/google/callback`
-5. Copy Client ID and Client Secret to your `.env`
-
-### OAuth2 Flow
-
-1. User clicks "Login with Google" → `window.location.href = '/auth/google'`
-2. Server redirects to Google authentication page
-3. User authenticates with Google
-4. Google redirects back to `/auth/google/callback`
-5. `google_auth_user` processes Google profile
-6. User found/created in database
-7. User logged in and redirected to home
-
-### Frontend Login Button
+### Frontend Login & Logout
 
 ```jsx
-// For local login (POST form)
-<form onSubmit={handleLocalLogin}>
-  <input name="username" />
-  <input name="password" type="password" />
-  <button type="submit">Login</button>
-</form>
+import useSessionContext from "#cli/context/session/useSessionContext.mjs"
 
-// For Google OAuth2 (Navigate to endpoint)
-<button onClick={() => window.location.href = '/auth/google'}>
-  Login with Google
-</button>
-```
+function AuthButtons() {
+  const { localLogin, googleLogin, logout } = useSessionContext()
 
-**IMPORTANT:** Google OAuth2 requires **navigation**, not fetch/AJAX:
-```javascript
-// ✅ CORRECT
-window.location.href = '/auth/google'
-
-// ❌ WRONG - Causes CORS errors
-fetch('/auth/google')
-```
-
-## Basic Authentication
-
-HTTP Basic Auth for simple API access.
-
-**File:** `src/server/miolo/auth/basic.mjs`
-
-```javascript
-export default {
-  async login(ctx, credentials) {
-    const { username, password } = credentials
-    
-    if (username === process.env.API_USER && 
-        password === process.env.API_PASSWORD) {
-      return {
-        ok: true,
-        user: { id: 1, username, role: 'api' }
-      }
+  const onSubmit = async (username, password) => {
+    const res = await localLogin({ username, password })
+    if (!res?.authenticated) {
+      // show res.message || "Credenciales incorrectas"
     }
-    
-    return { ok: false, error: 'Invalid credentials' }
+    // On success, MioloContextProvider updates state and connects Socket.IO automatically
   }
+
+  return (
+    <>
+      <button onClick={() => googleLogin("/")}>Login with Google</button>
+      <button onClick={logout}>Logout</button>
+    </>
+  )
 }
 ```
 
-## Guest Authentication
+> **IMPORTANT:** Google OAuth2 requires full browser navigation (`googleLogin(redirect)` sets `window.location.href`), never `fetch()`.
 
-Anonymous access without credentials.
+---
 
-**File:** `src/server/miolo/auth/guest.mjs`
+## Password Hashing with `miolo_crypt`
 
-```javascript
-export default {
-  make_guest_token: (session) => {
-    return `guest-${Date.now()}-${Math.random()}`
-  }
-}
-```
-
-## User Session
-
-After successful login, user is available in routes:
+Never implement custom SHA-512 hashing or rely on a global `MIOLO_SESSION_SALT`. Use `miolo_crypt` exported from `"miolo"` (also available as `ctx.miolo.crypt`), which hashes with `crypto.scrypt` (`N=32768, r=8, p=1`, 16-byte random per-user salt) and verifies in constant time:
 
 ```javascript
-export async function r_protected_route(ctx, params) {
-  const user = ctx.state.user
-  const isAuthenticated = ctx.session.authenticated
-  
-  // User object contains:
-  // - id
-  // - username (for local auth)
-  // - email
-  // - name
-  // - google_id (for Google auth)
-  // - google_picture (for Google auth)
-  
-  ctx.miolo.logger.info(`User ${user.id} accessing route`)
-  
-  return { ok: true, data: { userId: user.id } }
-}
+import { miolo_crypt } from "miolo"
+
+// Hash a new password (format: scrypt$32768$8$1$<saltHex>$<derivedHex>)
+const hash = await miolo_crypt.hashPassword(plainPassword)
+
+// Verify (supports transparent upgrade from legacy HMAC-SHA512 / scrypt-sha512)
+const { valid, needsRehash } = await miolo_crypt.verifyPassword(plainPassword, storedHash)
+
+// Generate single-use tokens (e.g. password reset) and store only their SHA-256 digest
+const rawToken = miolo_crypt.generateToken(32)
+const tokenHash = miolo_crypt.sha256(rawToken)
+
+// Unbiased random password using crypto.randomInt
+const tempPwd = miolo_crypt.generateRandomPassword(18)
 ```
 
-## Protecting Routes
-
-Routes are protected by adding `auth` configuration:
-
-```javascript
-const auth = {
-  require: true,
-  action: 'redirect',
-  redirect_url: '/page/login'
-}
-
-export default [{
-  prefix: 'api',
-  routes: [
-    // Public route
-    { method: 'GET', url: '/public/data', callback: r_public },
-    
-    // Protected route
-    { method: 'GET', url: '/user/profile', auth, callback: r_profile },
-  ]
-}]
-```
-
-## Database Functions
-
-### User Authentication (Local)
-
-**File:** `src/server/io/db/users/auth.mjs`
-
-```javascript
-import { sha512 } from '#server/utils/crypt.mjs'
-
-export async function db_auth_user(miolo, username, password) {
-  const conn = miolo.db
-  const options = { transaction: undefined }
-  
-  const salt = process.env.MIOLO_SESSION_SALT
-  const hashedPassword = sha512(password, salt)
-  
-  const query = `
-    SELECT id, username, name, email, active
-    FROM account
-    WHERE username = $1 AND password = $2 AND active = 1`
-  
-  const ruser = await conn.selectOne(query, [username, hashedPassword], options)
-  
-  if (ruser?.id == undefined) {
-    return [undefined, 'Invalid credentials']
-  } else {
-    return [ruser, undefined]
-  }
-}
-```
-
-### User by ID
-
-```javascript
-export async function db_find_user_by_id(miolo, id) {
-  const conn = miolo.db
-  const options = { transaction: undefined }
-  
-  const query = `
-    SELECT id, username, name, email, active, 
-           google_id, google_picture
-    FROM account
-    WHERE id = $1`
-  
-  const ruser = await conn.selectOne(query, [id], options)
-  return ruser
-}
-```
-
-### Google OAuth2 User
-
-```javascript
-export async function db_user_find_or_create_from_google(
-  miolo, email, name, google_id, google_picture
-) {
-  const conn = miolo.db
-  const options = { transaction: undefined }
-  
-  // Try to find existing user by google_id
-  const query = `
-    SELECT id, username, name, email, active, 
-           google_id, google_picture
-    FROM account
-    WHERE google_id = $1`
-  
-  const ruser = await conn.selectOne(query, [google_id], options)
-  
-  if (ruser?.id == undefined) {
-    // Create new user
-    const UUser = await conn.get_model('account')
-    const data = {
-      name,
-      email,
-      google_id,
-      google_picture,
-      active: 1
-    }
-    const uid = await UUser.insert(data, options)
-    data.id = uid
-    return [data, undefined]
-  } else {
-    return [ruser, undefined]
-  }
-}
-```
-
-## Password Hashing
-
-Use the provided crypto utilities:
-
-```javascript
-import { sha512 } from '#server/utils/crypt.mjs'
-
-const salt = process.env.MIOLO_SESSION_SALT
-const hashedPassword = sha512(plainPassword, salt)
-```
-
-**Session salt** is configured in `.env`:
-```
-MIOLO_SESSION_SALT=your-random-salt-here
-```
-
-## Database Trigger for Password Hashing
+### Database Trigger for Password Hashing
 
 **File:** `src/server/io/db/triggers/user.mjs`
 
 ```javascript
-import { sha512 } from '#server/utils/crypt.mjs'
+import { miolo_crypt } from "miolo"
 
-async function beforeInsertUser(conn, params, options) {
+async function beforeInsertUser(_conn, params, options) {
   const raw_pwd = params?.password
-  if (raw_pwd) {
-    const cry_pwd = sha512(raw_pwd, process.env.MIOLO_SESSION_SALT)
-    params.password = cry_pwd
+  if (raw_pwd && !miolo_crypt.isScryptHash(raw_pwd) && !miolo_crypt.isWrappedLegacyHash(raw_pwd)) {
+    params.password = await miolo_crypt.hashPassword(raw_pwd)
   }
   return [params, options, true]
 }
@@ -414,37 +189,132 @@ export default {
 }
 ```
 
-## Session Configuration
+### User Authentication Queries
 
-**Important for OAuth2:** The session must use `sameSite: 'lax'` to work with Google redirects.
+**File:** `src/server/io/db/users/auth.mjs`
 
-**In** `packages/miolo/src/config/defaults.mjs`:
 ```javascript
-session: {
-  options: {
-    sameSite: 'lax',  // Required for OAuth2
-    secure: false,     // Set true in production with HTTPS
-    maxAge: 86400000,  // 24 hours
+import { miolo_crypt } from "miolo"
+
+export async function db_find_user_by_id(miolo, uid) {
+  const conn = await miolo.db.get_connection()
+  const query = `
+    SELECT id, username, name, email, active, google_id, google_picture,
+           last_login_date, last_login_ip, login_count, last_conn_at, created_at, last_update_at
+      FROM account
+     WHERE id = $1
+       AND COALESCE(active, 1) = 1`
+  const data = await conn.select(query, [uid], { transaction: undefined })
+  return data[0]
+}
+
+export async function db_auth_user(miolo, username, password) {
+  const conn = await miolo.db.get_connection()
+  let data
+  let msg = "Credenciales incorrectas" // Generic message prevents user enumeration
+
+  const query = `
+    SELECT id, password
+      FROM account
+     WHERE username = $1
+       AND COALESCE(active, 1) = 1`
+  const ruser = await conn.selectOne(query, [username], { transaction: undefined })
+
+  if (ruser?.id !== undefined) {
+    const { valid, needsRehash } = await miolo_crypt.verifyPassword(password, ruser.password)
+    if (valid) {
+      if (needsRehash) {
+        const upgraded = await miolo_crypt.hashPassword(password)
+        await conn.execute("UPDATE account SET password = $1 WHERE id = $2", [upgraded, ruser.id])
+      }
+      data = await db_find_user_by_id(miolo, ruser.id)
+      msg = undefined
+    }
   }
+
+  return [data, msg]
 }
 ```
 
-## Best Practices
+> **Migrating legacy HMAC-SHA512 databases:** Run `node node_modules/miolo/src/engines/crypt/migrate_passwords.mjs --status` (supports `--wrap`, `--invalidate-legacy --confirm`, `--dry-run`, `--table=`, `--id-col=`, `--pwd-col=`).
 
-1. **Never store plain passwords** - Always hash with salt
-2. **Use strong session salt** - Set `MIOLO_SESSION_SALT` in `.env`
-3. **Don't return passwords** - User object should never include password field
-4. **Validate on server** - Never trust client-side authentication
-5. **Use HTTPS in production** - Protect credentials in transit
-6. **Set secure cookies in production** - `MIOLO_SESSION_SECURE=true`
-7. **Use sameSite=lax for OAuth2** - Required for external OAuth redirects
-8. **Rate limit login attempts** - Prevent brute force attacks
-9. **Log authentication events** - Track successful and failed logins
+---
 
-## Examples from miolo-sample
+## Basic Authentication
 
-See actual implementations:
-- `src/server/miolo/auth/passport.mjs` - Passport authentication config
-- `src/server/io/db/users/auth.mjs` - User authentication queries
-- `src/server/io/db/triggers/user.mjs` - Password hashing trigger
-- `src/server/utils/crypt.mjs` - Hashing utilities
+**File:** `src/server/miolo/auth/basic.mjs`
+
+```javascript
+import { db_auth_user } from "#server/io/db/users/auth.mjs"
+
+const auth_user = async (username, password, ctx) => {
+  const [user] = await db_auth_user(ctx.miolo, username, password)
+  return user // Return truthy user object on success, or undefined/null/false on failure
+}
+
+export default {
+  auth_user,
+  realm: "My App",
+  // Optional case-insensitive / trailing-slash-normalized path prefixes
+  paths: ["/api", "/crud"]
+}
+```
+
+---
+
+## Guest Authentication
+
+By default, Guest Auth signs and verifies native HS256 JWTs (`purpose: "miolo-guest"`, `admin: false`, domain-separated key derived from `session.secret`) stored in an `HttpOnly`, `SameSite=lax` cookie — **no custom token maker needed**:
+
+**File:** `src/server/miolo/auth/guest.mjs`
+
+```javascript
+export default {}
+```
+
+If you provide a custom `make_guest_token(session)`, you **must** also provide `verify_guest_token(token, session)` (otherwise miolo fails closed and throws in production).
+
+---
+
+## Protecting Routes
+
+Authentication is **required by default** (`require: true`) on CRUD and Query routes. For JSON APIs, always use `action: "error", error_code: 401` (not `action: "redirect"`):
+
+```javascript
+const auth = {
+  require: true,
+  action: "error",
+  error_code: 401
+}
+
+export default [
+  {
+    prefix: "api",
+    auth,
+    routes: [
+      // Explicitly opt out for public endpoints
+      { method: "POST", url: "/user/forgot", auth: { require: false }, callback: r_forgot },
+      // Protected by group auth (returns 401; MioloContextProvider auto-clears session on 401)
+      { method: "GET", url: "/todo/list", callback: r_todo_list }
+    ]
+  }
+]
+```
+
+## Session Environment Variables
+
+```dotenv
+# REQUIRED in production (>= 32 random chars; generate with: openssl rand -hex 32)
+MIOLO_SESSION_SECRET=...
+MIOLO_SESSION_KEY='my-app.sess'
+MIOLO_SESSION_MAX_AGE=864000000
+# Defaults to true in production when unset
+MIOLO_SESSION_SECURE=true
+MIOLO_SESSION_RENEW=true
+MIOLO_SESSION_SAME_SITE=lax  # Required for Google OAuth2
+
+# Only if using Google OAuth2 (omit/comment out if unused)
+# MIOLO_AUTH_GOOGLE_CLIENT_ID=...
+# MIOLO_AUTH_GOOGLE_CLIENT_SECRET=...
+# MIOLO_AUTH_GOOGLE_CALLBACK_URL=/auth/google/callback
+```

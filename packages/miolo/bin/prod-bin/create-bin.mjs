@@ -29,18 +29,18 @@ export default async function (appName, srvDest, srvExt) {
   let startContent = readSource("start.mjs")
   startContent = startContent.replace(
     "(appName, srvEntry) {",
-    `(appName = ${safeAppName}, srvEntry = ${safeDestFile}) {`
+    () => `(appName = ${safeAppName}, srvEntry = ${safeDestFile}) {`
   )
   writeDest("start.mjs", startContent)
 
   let stopContent = readSource("stop.mjs")
-  stopContent = stopContent.replace("(appName) {", `(appName = ${safeAppName}) {`)
+  stopContent = stopContent.replace("(appName) {", () => `(appName = ${safeAppName}) {`)
   writeDest("stop.mjs", stopContent)
 
   let restartContent = readSource("restart.mjs")
   restartContent = restartContent.replace(
     "(appName, srvEntry) {",
-    `(appName = ${safeAppName}, srvEntry = ${safeDestFile}) {`
+    () => `(appName = ${safeAppName}, srvEntry = ${safeDestFile}) {`
   )
   writeDest("restart.mjs", restartContent)
 

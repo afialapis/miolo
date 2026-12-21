@@ -5,11 +5,14 @@ const scryptAsync = promisify(crypto.scrypt)
 
 const SCRYPT_PREFIX = "scrypt"
 const SCRYPT_LEGACY_PREFIX = "scrypt-sha512"
-const SCRYPT_N = 16384
+// OWASP recommended baseline: N=2^15 (32 MiB), r=8, p=1
+const SCRYPT_N = 32768
 const SCRYPT_R = 8
 const SCRYPT_P = 1
 const SCRYPT_KEYLEN = 64
 const SCRYPT_SALT_BYTES = 16
+const SCRYPT_MAX_MEM_CAP = 256 * 1024 * 1024 // 256 MiB ceiling for verification DoS protection
+const HEX_RE = /^[0-9a-f]+$/i
 const LEGACY_SHA512_RE = /^[0-9a-f]{128}$/i
 
 const PASSWORD_LENGTH = 18
@@ -24,12 +27,16 @@ function _timingSafeHexEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") {
     return false
   }
-  const bufA = Buffer.from(a, "utf8")
-  const bufB = Buffer.from(b, "utf8")
+  const bufA = Buffer.from(a.toLowerCase(), "utf8")
+  const bufB = Buffer.from(b.toLowerCase(), "utf8")
   if (bufA.length !== bufB.length) {
     return false
   }
   return crypto.timingSafeEqual(bufA, bufB)
+}
+
+function _isPowerOfTwo(n) {
+  return Number.isInteger(n) && n >= 2 && (n & (n - 1)) === 0
 }
 
 function isScryptHash(storedHash) {
@@ -72,10 +79,12 @@ function generateToken(bytes = 32) {
 
 async function _scryptFormat(prefix, input) {
   const salt = crypto.randomBytes(SCRYPT_SALT_BYTES).toString("hex")
+  const maxmem = Math.max(64 * 1024 * 1024, 256 * SCRYPT_N * SCRYPT_R)
   const derived = await scryptAsync(input, salt, SCRYPT_KEYLEN, {
     N: SCRYPT_N,
     r: SCRYPT_R,
-    p: SCRYPT_P
+    p: SCRYPT_P,
+    maxmem
   })
   return `${prefix}$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived.toString("hex")}`
 }
@@ -89,18 +98,44 @@ async function _verifyScryptParts(input, storedHash) {
   const N = Number(nStr)
   const r = Number(rStr)
   const p = Number(pStr)
-  if (!Number.isInteger(N) || !Number.isInteger(r) || !Number.isInteger(p) || !salt) {
+  if (
+    !_isPowerOfTwo(N) ||
+    N < 1024 ||
+    N > 1048576 ||
+    !Number.isInteger(r) ||
+    r < 1 ||
+    r > 64 ||
+    !Number.isInteger(p) ||
+    p < 1 ||
+    p > 16 ||
+    !salt ||
+    salt.length > 256
+  ) {
+    return { valid: false, needsRehash: false }
+  }
+  if (!expectedHex || expectedHex.length % 2 !== 0 || !HEX_RE.test(expectedHex)) {
     return { valid: false, needsRehash: false }
   }
   const keyLen = expectedHex.length / 2
-  if (!Number.isInteger(keyLen) || keyLen <= 0) {
+  if (keyLen < 16 || keyLen > 128) {
     return { valid: false, needsRehash: false }
   }
 
-  const derived = await scryptAsync(input, salt, keyLen, { N, r, p })
-  const valid = _timingSafeHexEqual(derived.toString("hex"), expectedHex)
-  const needsRehash = valid && (N !== SCRYPT_N || r !== SCRYPT_R || p !== SCRYPT_P)
-  return { valid, needsRehash }
+  const requiredMem = 256 * N * r
+  if (requiredMem > SCRYPT_MAX_MEM_CAP) {
+    return { valid: false, needsRehash: false }
+  }
+  const maxmem = Math.max(64 * 1024 * 1024, requiredMem)
+
+  try {
+    const derived = await scryptAsync(input, salt, keyLen, { N, r, p, maxmem })
+    const valid = _timingSafeHexEqual(derived.toString("hex"), expectedHex)
+    const needsRehash =
+      valid && (N !== SCRYPT_N || r !== SCRYPT_R || p !== SCRYPT_P || keyLen !== SCRYPT_KEYLEN)
+    return { valid, needsRehash }
+  } catch (_) {
+    return { valid: false, needsRehash: false }
+  }
 }
 
 /**
@@ -126,7 +161,7 @@ async function wrapLegacyHash(legacySha512Hash) {
   if (!isRawLegacySha512Hash(legacySha512Hash)) {
     throw new Error("Input is not a valid 128-hex legacy SHA-512 hash")
   }
-  return await _scryptFormat(SCRYPT_LEGACY_PREFIX, legacySha512Hash)
+  return await _scryptFormat(SCRYPT_LEGACY_PREFIX, legacySha512Hash.toLowerCase())
 }
 
 /**

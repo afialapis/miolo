@@ -1,6 +1,22 @@
-import koa_mount from "koa-mount"
-
 const BASIC_AUTH_RE = /^Basic\s+([A-Za-z0-9+/=]+)$/i
+
+const _normalize_prefix = (raw) => {
+  if (typeof raw !== "string") {
+    return ""
+  }
+  const trimmed = raw.trim().replace(/\/+$/, "").toLowerCase()
+  return trimmed
+}
+
+const _matches_any_prefix = (rawPath, normalizedPrefixes) => {
+  const pathNorm = (typeof rawPath === "string" ? rawPath : "/").replace(/\/+$/, "").toLowerCase()
+  for (const prefix of normalizedPrefixes) {
+    if (prefix === "" || pathNorm === prefix || pathNorm.startsWith(`${prefix}/`)) {
+      return true
+    }
+  }
+  return false
+}
 
 const _get_basic_credentials = (req) => {
   const sauth = req?.headers?.authorization
@@ -29,7 +45,10 @@ const _get_basic_credentials = (req) => {
 }
 
 const init_basic_auth_middleware = (app, options) => {
-  let { auth_user, realm, paths } = options
+  let { auth_user, realm, paths } = options || {}
+  if (typeof auth_user !== "function") {
+    throw new Error("[auth][basic] auth_user must be a function")
+  }
   if (!realm) {
     realm = "Secure Area"
   }
@@ -69,7 +88,7 @@ const init_basic_auth_middleware = (app, options) => {
     const authResult = await auth_user(aaccount.username, aaccount.password, ctx)
     const user = Array.isArray(authResult) ? authResult[0] : authResult
 
-    if (user === false || user === undefined || user === null) {
+    if (!user) {
       return unauth_err()
     }
 
@@ -82,10 +101,16 @@ const init_basic_auth_middleware = (app, options) => {
     await next()
   }
 
-  if (paths === undefined || paths.length === 0) {
+  if (!Array.isArray(paths) || paths.length === 0) {
     app.use(basic_auth_middleware)
   } else {
-    paths.map((p) => app.use(koa_mount(p, basic_auth_middleware)))
+    const normalizedPrefixes = paths.map(_normalize_prefix)
+    app.use(async (ctx, next) => {
+      if (_matches_any_prefix(ctx.path, normalizedPrefixes)) {
+        return await basic_auth_middleware(ctx, next)
+      }
+      return await next()
+    })
   }
 }
 

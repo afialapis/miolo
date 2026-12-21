@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -7,7 +7,7 @@ import { copyTemplate } from "./copy.mjs"
 import { updateDockerFiles } from "./docker.mjs"
 import { updateEnvFile } from "./pkgjson.mjs"
 // Import modular functions
-import { validateAppName, validateAuthType } from "./validation.mjs"
+import { validateAppName, validateAuthType, validatePort } from "./validation.mjs"
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -25,16 +25,14 @@ export default async function create(appName, options = {}) {
     // Parse options
     const { port, auth: authType = "passport", dest = `./${appName}` } = options
 
-    // Validate auth method
+    // Validate auth method and optional port
     validateAuthType(authType)
+    validatePort(port)
 
-    // Get source path (template or miolo-sample for development)
-    // In development (monorepo), use miolo-sample directly
-    // In production (npm package), use bundled template folder
-    let sourcePath = path.resolve(__dirname, "../../../miolo-sample")
+    // Prefer bundled template folder; fall back to monorepo miolo-sample if template isn't built yet
+    let sourcePath = path.resolve(__dirname, "../../template")
     if (!fs.existsSync(sourcePath)) {
-      // Fallback to template folder (npm package)
-      sourcePath = path.resolve(__dirname, "../../template")
+      sourcePath = path.resolve(__dirname, "../../../miolo-sample")
     }
     const destPath = path.resolve(process.cwd(), dest)
 
@@ -85,7 +83,7 @@ export default async function create(appName, options = {}) {
     // Install dependencies
     console.log("[miolo] Installing dependencies...")
     try {
-      execSync("npm install", {
+      execFileSync("npm", ["install"], {
         cwd: destPath,
         stdio: "inherit"
       })
@@ -113,7 +111,7 @@ export default async function create(appName, options = {}) {
       }
 
       try {
-        execSync(`${dbInitScript} ${appName}`, {
+        execFileSync(dbInitScript, [appName], {
           cwd: destPath,
           stdio: "inherit"
         })

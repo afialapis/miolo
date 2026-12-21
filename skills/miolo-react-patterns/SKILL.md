@@ -5,419 +5,112 @@ description: React patterns and conventions for miolo client applications. Use w
 
 # Miolo React Patterns
 
-React patterns and conventions for miolo client-side applications (src/cli/).
+React patterns and conventions for miolo client-side applications (`src/cli/`).
 
 ## Component Organization
 
-Components are organized in `src/cli/` with fixed subdirectory structure:
-
 ```
 src/cli/
-├── components/        # Reusable UI components
-│   ├── ui/            # shadcn/ui components
-│   └── [custom]/      # Custom components
-├── context/           # React contexts
-│   ├── data/          # Data context
-│   ├── session/       # Session/auth context
-│   ├── theme/         # Theme context
-│   └── ui/            # UI state context
+├── components/        # Reusable UI components (shadcn/ui in ui/)
+├── context/           # React contexts (data, session, theme, ui)
 ├── hooks/             # Custom React hooks
-├── layout/            # Layout components
+├── layout/            # Layout components (main-layout.jsx, sidebar, nav)
 ├── lib/               # Client utilities
-└── pages/             # Page components
-    ├── dash/          # Dashboard pages
-    ├── offline/       # Unauthenticated pages
-    └── [feature]/     # Feature-specific pages
+└── pages/             # Feature-organized pages (dash, offline, security, todos)
 ```
 
-## Context Pattern
+## Three-File Strictly-Typed Context Pattern
 
-Every context follows a strictly-typed three-file pattern to ensure type safety across the application:
+Every context follows a three-file pattern with JSDoc `@typedef`:
 
 ```
 context/feature/
-├── FeatureContext.mjs     # Context definition
-├── FeatureProvider.jsx    # Provider component (exports JSDoc types)
-└── useFeatureContext.mjs  # Hook for consuming (returns JSDoc types)
+├── FeatureContext.mjs     # createContext()
+├── FeatureProvider.jsx    # Provider component (exports @typedef FeatureContextData)
+└── useFeatureContext.mjs  # Consumer hook (returns @type {FeatureContextData})
 ```
 
-### Context Definition
-
-**File:** `context/session/SessionContext.mjs`
+### Consumer Hook Example
 
 ```javascript
-import { createContext } from 'react'
-
-const SessionContext = createContext()
-
-export default SessionContext
-```
-
-### Provider Component with JSDoc Types
-
-**File:** `context/session/SessionProvider.jsx`
-
-```javascript
-import { useState, useEffect } from 'react'
-import SessionContext from './SessionContext.mjs'
-import User from '#ns/model/User.mjs'
+// @ts-check
+import { useContext } from "react"
+import FeatureContext from "./FeatureContext.mjs"
 
 /**
- * Define the structure of your context data so consumers get autocomplete.
- * 
- * @typedef {Object} SessionContextData
- * @property {User} user
- * @property {boolean} loading
- * @property {boolean} isAuthenticated
- * @property {Function} login
- * @property {Function} logout
- */
-
-export default function SessionProvider({ children }) {
-  const [user, setUser] = useState(null)
-  const [loading, setLoading] = useState(true)
-
-  // ... implementation ...
-
-  /** @type {SessionContextData} */
-  const value = {
-    user,
-    loading,
-    isAuthenticated: !!user,
-    login,
-    logout
-  }
-
-  return (
-    <SessionContext.Provider value={value}>
-      {children}
-    </SessionContext.Provider>
-  )
-}
-```
-
-### Strictly Typed Consumer Hook
-
-**File:** `context/session/useSessionContext.mjs`
-
-```javascript
-import { useContext } from 'react'
-import SessionContext from './SessionContext.mjs'
-
-/**
- * Import the typedef from the Provider
- * @typedef {import("./SessionProvider.jsx").SessionContextData} SessionContextData
+ * @typedef {import("./FeatureProvider.jsx").FeatureContextData} FeatureContextData
  */
 
 /**
- * The hook returns the typed context data
- * @returns {SessionContextData}
+ * @returns {FeatureContextData}
  */
-export default function useSessionContext() {
-  const context = useContext(SessionContext)
-  
+export default function useFeatureContext() {
+  const context = useContext(FeatureContext)
   if (!context) {
-    throw new Error('useSessionContext must be used within SessionProvider')
+    throw new Error("useFeatureContext must be used within FeatureProvider")
   }
-  
   return context
 }
 ```
 
-### Usage in Components
+## Data Fetching: Always Use `useSsrData` and `fetcher`
+
+Never use raw `fetch('/api/...')` in Miolo React components. Always use `useSsrData` (for SSR-hydrated / cached reads) and `fetcher` from `useSessionContext()` (for mutations and ad-hoc requests):
+
+- `fetcher` automatically includes cookies (`credentials: "include"`), attaches `x-socket-id` for targeted WebSocket invalidation, parses JSON responses, and triggers automatic logout/cleanup on HTTP `401`.
+- Per-call `http_auth` passed to `fetcher.get/post(..., auth)` is scoped to that single request (never persisted).
 
 ```javascript
-import useSessionContext from '#cli/context/session/useSessionContext.mjs'
+import useSessionContext from "#cli/context/session/useSessionContext.mjs"
+import TodoList from "#ns/models/TodoList.mjs"
 
-export default function Profile() {
-  // Full IDE autocomplete for `user`, `loading`, `logout`!
-  const { user, loading, logout } = useSessionContext()
+export function useTodosData() {
+  const { fetcher, useSsrData } = useSessionContext()
 
-  if (loading) return <div>Loading...</div>
-  if (!user) return <div>Not logged in</div>
-
-  return (
-    <div>
-      <h1>Welcome {user.name}</h1>
-      <button onClick={logout}>Logout</button>
-    </div>
-  )
-}
-```
-
-## Custom Hooks Pattern
-
-Custom hooks in `src/cli/hooks/`:
-
-```javascript
-// hooks/useStoragedState.mjs
-import { useState, useEffect } from 'react'
-
-export default function useStoragedState(key, defaultValue) {
-  const [value, setValue] = useState(() => {
-    const stored = localStorage.getItem(key)
-    return stored ? JSON.parse(stored) : defaultValue
+  const { data: todos, refresh, ready } = useSsrData("todos", {
+    url: "/api/todo/list",
+    model: TodoList,
+    cache: true
   })
 
-  useEffect(() => {
-    localStorage.setItem(key, JSON.stringify(value))
-  }, [key, value])
+  const addTodo = async (description) => {
+    const res = await fetcher.post("/api/todo/upsave", { description })
+    if (res.ok) {
+      await refresh()
+    }
+    return res
+  }
 
-  return [value, setValue]
-}
-```
-
-**Usage:**
-```javascript
-import useStoragedState from '#cli/hooks/useStoragedState.mjs'
-
-function MyComponent() {
-  const [settings, setSettings] = useStoragedState('user-settings', {})
-  // ...
-}
-```
-
-## Page Components
-
-Pages in `src/cli/pages/` organized by feature:
-
-```javascript
-// pages/todos/Todos.jsx
-import { useState } from 'react'
-import useTodosContext from './context/useTodosContext.mjs'
-import TodoList from './TodoList.jsx'
-import TodoAdd from './TodoAdd.jsx'
-
-export default function Todos() {
-  const { todos, loading } = useTodosContext()
-
-  if (loading) return <div>Loading todos...</div>
-
-  return (
-    <div>
-      <h1>My Todos</h1>
-      <TodoAdd />
-      <TodoList todos={todos} />
-    </div>
-  )
-}
-```
-
-## Component Best Practices
-
-### Import Aliases
-
-Always use import aliases:
-
-```javascript
-// ✅ CORRECT
-import Component from '#cli/components/Component.jsx'
-import useHook from '#cli/hooks/useHook.mjs'
-import { fn } from '#cli/lib/utils.mjs'
-
-// ❌ WRONG
-import Component from '../../components/Component.jsx'
-```
-
-### Component File Extensions
-
-- `.jsx` for files with JSX
-- `.mjs` for pure JavaScript (hooks, utilities, context definitions)
-
-### Prop Destructuring
-
-```javascript
-// ✅ CORRECT - Destructure in function signature
-export default function TodoItem({ todo, onToggle, onDelete }) {
-  return (
-    <div>
-      <span>{todo.description}</span>
-      <button onClick={() => onToggle(todo.id)}>Toggle</button>
-      <button onClick={() => onDelete(todo.id)}>Delete</button>
-    </div>
-  )
-}
-
-// ❌ WRONG - Don't access props.x
-export default function TodoItem(props) {
-  return <div>{props.todo.description}</div>
-}
-```
-
-### Loading and Error States
-
-Always handle loading and error states:
-
-```javascript
-export default function DataComponent() {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
-
-  useEffect(() => {
-    fetch('/api/data')
-      .then(res => res.json())
-      .then(json => {
-        setData(json.data)
-        setLoading(false)
-      })
-      .catch(err => {
-        setError(err.message)
-        setLoading(false)
-      })
-  }, [])
-
-  if (loading) return <div>Loading...</div>
-  if (error) return <div>Error: {error}</div>
-  if (!data) return <div>No data</div>
-
-  return <div>{/* Render data */}</div>
+  return { todos, loading: !ready, refresh, addTodo }
 }
 ```
 
 ## Layout Components
 
-Layout components in `src/cli/layout/`:
+Layouts wrap nested routes with `<Outlet />` from `"react-router"`:
 
 ```javascript
-// layout/main-layout.jsx
-import AppSidebar from './app-sidebar.jsx'
-import { SidebarProvider } from '#cli/components/ui/sidebar.jsx'
+import { Outlet } from "react-router"
+import AppSidebar from "./app-sidebar.jsx"
 
-export default function MainLayout({ children }) {
+export default function MainLayout() {
   return (
-    <SidebarProvider>
-      <div className="flex min-h-screen">
-        <AppSidebar />
-        <main className="flex-1 p-6">
-          {children}
-        </main>
-      </div>
-    </SidebarProvider>
-  )
-}
-```
-
-## Data Fetching Pattern
-
-Use contexts for shared data:
-
-```javascript
-// context/data/DataProvider.jsx
-import { useState, useEffect } from 'react'
-import DataContext from './DataContext.jsx'
-
-export default function DataProvider({ children }) {
-  const [todos, setTodos] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  const fetchTodos = async () => {
-    setLoading(true)
-    const res = await fetch('/api/todo/list')
-    const data = await res.json()
-    setTodos(data.data)
-    setLoading(false)
-  }
-
-  const addTodo = async (todo) => {
-    const res = await fetch('/api/todo/upsave', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(todo)
-    })
-    const data = await res.json()
-    if (data.ok) {
-      await fetchTodos()  // Refresh list
-    }
-    return data
-  }
-
-  useEffect(() => {
-    fetchTodos()
-  }, [])
-
-  const value = {
-    todos,
-    loading,
-    fetchTodos,
-    addTodo
-  }
-
-  return (
-    <DataContext.Provider value={value}>
-      {children}
-    </DataContext.Provider>
-  )
-}
-```
-
-## Styling with Tailwind
-
-Use Tailwind utility classes:
-
-```javascript
-export default function Card({ title, children }) {
-  return (
-    <div className="bg-white rounded-lg shadow-md p-6 hover:shadow-lg transition-shadow">
-      <h2 className="text-xl font-bold mb-4">{title}</h2>
-      <div className="text-gray-700">
-        {children}
-      </div>
+    <div className="flex min-h-screen">
+      <AppSidebar />
+      <main className="flex-1 p-4 md:p-6">
+        <Outlet />
+      </main>
     </div>
   )
 }
 ```
 
-## Form Handling
+## Responsive & Component Best Practices
 
-```javascript
-export default function TodoForm({ onSubmit }) {
-  const [description, setDescription] = useState('')
-
-  const handleSubmit = async (e) => {
-    e.preventDefault()
-    
-    if (!description.trim()) return
-    
-    await onSubmit({ description })
-    setDescription('')  // Clear form
-  }
-
-  return (
-    <form onSubmit={handleSubmit} className="flex gap-2">
-      <input
-        type="text"
-        value={description}
-        onChange={(e) => setDescription(e.target.value)}
-        placeholder="Add todo..."
-        className="flex-1 px-4 py-2 border rounded"
-      />
-      <button type="submit" className="px-6 py-2 bg-blue-500 text-white rounded">
-        Add
-      </button>
-    </form>
-  )
-}
-```
-
-## Best Practices
-
-1. **Use import aliases** - Always use `#cli/` prefix
-2. **Follow the context pattern** - Three files per context
-3. **Organize by feature** - Pages and components grouped by domain
-4. **Handle loading states** - Always show loading/error UI
-5. **Destructure props** - Don't use `props.x`
-6. **Keep components small** - Single responsibility
-7. **Use Tailwind** - Utility-first CSS
-8. **Contexts for shared state** - Avoid prop drilling
-9. **Custom hooks for reuse** - Extract reusable logic
-10. **File extensions matter** - `.jsx` vs `.mjs`
-
-## Examples from miolo-sample
-
-See actual implementations:
-- `src/cli/context/session/` - Session context pattern
-- `src/cli/context/data/` - Data fetching context
-- `src/cli/hooks/useStoragedState.mjs` - Custom hook
-- `src/cli/pages/todos/` - Feature page organization
-- `src/cli/layout/main-layout.jsx` - Layout component
+1. **Always use import aliases** (`#cli/`, `#ns/`, `#static/`) — never relative `../../` climbs across layers.
+2. **Extensions:** `.jsx` for JSX components, `.mjs` for pure JS (hooks, contexts, utilities).
+3. **Mobile-first responsive layouts:** Stack action panels above content on mobile and place side-by-side on desktop (e.g. `flex flex-col-reverse md:flex-row`).
+4. **SSR-safe browser APIs:** Guard `window`, `document`, and `localStorage` with `typeof window !== "undefined"` so SSR never throws.
+5. **Destructure props** in function signatures and always render loading/empty/error states.
+6. **Keep business logic in `#ns/models/`** (`MioloModel` / `MioloArray`), not inside JSX components.
+7. **Lint with Biome:** Run `npm run lint:fix && npm run lint` and `npm run lint:types`.

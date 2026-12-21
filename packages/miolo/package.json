@@ -1,6 +1,6 @@
 {
   "name": "miolo",
-  "version": "3.0.0-beta.244",
+  "version": "3.0.0-beta.245",
   "description": "all-in-one koa-based server",
   "author": "Donato Lorenzo <donato@afialapis.com>",
   "contributors": [
@@ -68,7 +68,6 @@
     "calustra": "^1.0.0-beta.15",
     "cron": "^4.4.2",
     "deepmerge": "^4.3.1",
-    "diskspace": "^2.0.0",
     "http-terminator": "^3.2.0",
     "intre": "^3.0.0-beta.4",
     "is-plain-object": "^5.1.0",
@@ -84,22 +83,24 @@
     "koa-session": "^7.0.2",
     "koa-static": "^5.0.0",
     "nanoid": "^6.0.2",
-    "nodemailer": "^10.6.8",
+    "nodemailer": "^10.6.10",
     "passport-google-oauth20": "^2.0.0",
     "passport-local": "^1.0.0",
+    "qs": "^6.17.2",
     "rollup": "^4.71.0",
     "rollup-plugin-node-externals": "^9.0.3",
     "rollup-plugin-postcss": "^4.0.2",
     "socket.io": "^4.8.4",
-    "socket.io-client": "^4.8.4",
     "statuses": "^3.0.0",
     "tailwindcss": "^4.3.5",
     "tinguir": "^0.0.7",
     "uuid": "11.1.1",
-    "vite": "^8.4.4",
+    "vite": "^8.4.5",
     "winston": "^3.19.0",
-    "winston-daily-rotate-file": "^5.0.0",
     "yargs-parser": "^22.0.1"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   },
   "engines": {
     "node": ">=24"

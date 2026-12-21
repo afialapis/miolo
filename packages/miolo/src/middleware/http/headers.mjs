@@ -4,12 +4,10 @@ import koa_proxy from "koa-proxies"
 const STATE_CHANGING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"])
 
 const _if_options = (http, field, callback) => {
-  try {
-    const val = http[field]
-    if (val !== undefined && val !== false) {
-      return callback(val)
-    }
-  } catch (_) {}
+  const val = http?.[field]
+  if (val !== undefined && val !== false) {
+    return callback(val)
+  }
 }
 
 const _cors_options = (options) => {
@@ -20,23 +18,34 @@ const _cors_options = (options) => {
 }
 
 const _proxy_options = (options) => {
-  if (options === undefined) {
-    options = {}
+  if (!options || typeof options !== "object") {
+    return null
   }
 
-  const tpath = options?.path || "/"
-
-  const target = options?.target || "https://proxy.miolo.com"
-  const changeOrigin = options?.changeOrigin !== undefined ? options.changeOrigin : true
-  const logs = options?.logs !== undefined ? options.logs : true
-
-  const toptions = {
-    target,
-    changeOrigin,
-    logs
+  const tpath = options.path
+  const target = options.target
+  if (
+    typeof tpath !== "string" ||
+    !tpath.startsWith("/") ||
+    typeof target !== "string" ||
+    !target
+  ) {
+    throw new Error(
+      "[http][proxy] Outbound proxy configuration requires explicit 'path' (starting with '/') and 'target' URL."
+    )
   }
 
-  return [tpath, toptions]
+  const changeOrigin = options.changeOrigin !== undefined ? options.changeOrigin : true
+  const logs = options.logs !== undefined ? options.logs : true
+
+  return [
+    tpath,
+    {
+      target,
+      changeOrigin,
+      logs
+    }
+  ]
 }
 
 const _is_origin_in_allowlist = (origin, allowedOrigins) => {
@@ -54,14 +63,25 @@ const _is_origin_in_allowlist = (origin, allowedOrigins) => {
   return false
 }
 
-const _is_same_origin_host = (origin, host) => {
-  if (!origin || !host) {
+const _is_same_origin = (originOrUrl, host, protocol) => {
+  if (!originOrUrl || !host) {
     return false
   }
   try {
-    const parsed = new URL(origin)
+    const parsed = new URL(originOrUrl)
     const normalizedHost = host.split(",")[0].trim().toLowerCase()
-    return parsed.host.toLowerCase() === normalizedHost
+    if (parsed.host.toLowerCase() !== normalizedHost) {
+      return false
+    }
+    if (protocol) {
+      const expectedProto = protocol.endsWith(":")
+        ? protocol.toLowerCase()
+        : `${protocol.toLowerCase()}:`
+      if (parsed.protocol.toLowerCase() !== expectedProto) {
+        return false
+      }
+    }
+    return true
   } catch (_) {
     return false
   }
@@ -139,12 +159,34 @@ const _init_csrf_middleware = (app, csrfConfig, logger) => {
     if (origin) {
       if (
         _is_origin_in_allowlist(origin, allowedOrigins) ||
-        _is_same_origin_host(origin, ctx.host)
+        _is_same_origin(origin, ctx.host, ctx.protocol)
       ) {
         return await next()
       }
       logger.warn(
-        `[http][csrf] Blocked cross-origin ${ctx.method} ${ctx.path} (Origin: ${origin}, Host: ${ctx.host})`
+        `[http][csrf] Blocked cross-origin ${ctx.method} ${ctx.path} (Origin: ${origin}, Host: ${ctx.host}, Proto: ${ctx.protocol})`
+      )
+      ctx.status = 403
+      ctx.body = { ok: false, error: "Cross-origin request blocked (CSRF)" }
+      return
+    }
+
+    const referer = ctx.headers.referer
+    if (referer) {
+      let refererOrigin
+      try {
+        refererOrigin = new URL(referer).origin
+      } catch (_) {
+        refererOrigin = undefined
+      }
+      if (
+        (refererOrigin && _is_origin_in_allowlist(refererOrigin, allowedOrigins)) ||
+        _is_same_origin(referer, ctx.host, ctx.protocol)
+      ) {
+        return await next()
+      }
+      logger.warn(
+        `[http][csrf] Blocked cross-origin ${ctx.method} ${ctx.path} (Referer: ${refererOrigin || "invalid"}, Host: ${ctx.host}, Proto: ${ctx.protocol})`
       )
       ctx.status = 403
       ctx.body = { ok: false, error: "Cross-origin request blocked (CSRF)" }
@@ -158,23 +200,20 @@ const _init_csrf_middleware = (app, csrfConfig, logger) => {
 const init_headers_middleware = (app, http) => {
   const logger = app.context.miolo.logger
 
-  // Configure proxy trust first so ctx.secure and ctx.host work accurately
-  _if_options(http, "proxy", (options) => {
-    // Ensure NGINX is setting headers as:
-    // proxy_set_header Host $host;
-    // proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    // proxy_set_header X-Forwarded-Proto $scheme;
-
-    if (options === true) {
-      app.proxy = true
-      logger.debug(`[http] Setting Proxy to true`)
-    } else {
-      const [tpath, toptions] = _proxy_options(options)
-      logger.debug(`[http] Setting Proxy for ${tpath} to ${toptions.target} `)
-
-      app.use(koa_proxy(tpath, toptions))
+  // Configure reverse-proxy trust first so ctx.secure, ctx.host, and ctx.ips work accurately.
+  // Ensure NGINX sets:
+  //   proxy_set_header Host $host;
+  //   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  //   proxy_set_header X-Forwarded-Proto $scheme;
+  if (http?.proxy === true || http?.trustProxy === true) {
+    app.proxy = true
+    const hops = Number.isInteger(http?.maxIpsCount) && http.maxIpsCount > 0 ? http.maxIpsCount : 1
+    app.maxIpsCount = hops
+    if (http?.trustXRealIp === true) {
+      app.trustXRealIp = true
     }
-  })
+    logger.debug(`[http] Setting Proxy trust to true (maxIpsCount=${hops})`)
+  }
 
   // Security headers
   _init_security_headers_middleware(app, http?.securityHeaders)
@@ -198,13 +237,28 @@ const init_headers_middleware = (app, http) => {
       })
     } else {
       const coptions = _cors_options(options)
+      if (coptions.credentials === true && (!coptions.origin || coptions.origin === "*")) {
+        throw new Error(
+          "[http][cors] Refusing insecure CORS configuration: credentials: true requires an explicit non-wildcard 'origin'."
+        )
+      }
       logger.debug(`[http] Setting CORS headers for ${JSON.stringify(coptions)}`)
       app.use(koa_cors(coptions))
     }
   })
 
-  // Cross-site request forgery protection (Fetch Metadata / Origin verification)
+  // Cross-site request forgery protection (Fetch Metadata / Origin / Referer verification)
   _init_csrf_middleware(app, http?.csrf, logger)
 }
 
-export { init_headers_middleware }
+const init_outbound_proxy_middleware = (app, proxyConfig) => {
+  if (!proxyConfig || typeof proxyConfig !== "object") {
+    return
+  }
+  const logger = app.context.miolo.logger
+  const [tpath, toptions] = _proxy_options(proxyConfig)
+  logger.debug(`[http] Setting outbound proxy for ${tpath} to ${toptions.target}`)
+  app.use(koa_proxy(tpath, toptions))
+}
+
+export { init_headers_middleware, init_outbound_proxy_middleware }

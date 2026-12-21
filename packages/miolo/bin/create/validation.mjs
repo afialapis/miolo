@@ -25,3 +25,21 @@ export function validateAuthType(authType) {
   }
   return true
 }
+
+/**
+ * Validates optional TCP port (integer in 1..65535)
+ */
+export function validatePort(port) {
+  if (port === undefined || port === null || port === "") {
+    return true
+  }
+  const str = String(port).trim()
+  if (!/^\d+$/.test(str)) {
+    throw new Error(`Invalid port: ${port}. Port must be an integer between 1 and 65535.`)
+  }
+  const num = Number.parseInt(str, 10)
+  if (!Number.isInteger(num) || num < 1 || num > 65535) {
+    throw new Error(`Invalid port: ${port}. Port must be an integer between 1 and 65535.`)
+  }
+  return true
+}

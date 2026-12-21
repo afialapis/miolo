@@ -68,9 +68,12 @@ export function miolo_cacher_options_for_custom(config, logger) {
   const d = config.cache.default
   const cs = config.cache.custom || {}
 
-  const custom = {}
+  const custom = Object.create(null)
 
   for (const [name, c] of Object.entries(cs)) {
+    if (name === "__proto__" || name === "constructor" || name === "prototype") {
+      continue
+    }
     const opt = _miolo_cacher_options_merge(d, c, logger)
     opt.namespace = opt.namespace || `miolo-${name}`
 

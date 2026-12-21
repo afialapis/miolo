@@ -2,6 +2,24 @@ import { query_string_to_json } from "../utils.mjs"
 
 const SQL_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
+function _is_plain_object(val) {
+  return val !== null && typeof val === "object" && !Array.isArray(val)
+}
+
+function _is_valid_scalar_id(id) {
+  return (
+    (typeof id === "number" && Number.isFinite(id)) ||
+    (typeof id === "string" && id.trim().length > 0)
+  )
+}
+
+function _bad_request(message) {
+  const err = new Error(message)
+  err.status = 400
+  err.expose = true
+  return err
+}
+
 async function _validate_distinct_field(model, field) {
   if (typeof field !== "string" || !SQL_IDENTIFIER_RE.test(field)) {
     return false
@@ -11,6 +29,35 @@ async function _validate_distinct_field(model, field) {
   }
   const allowedFields = Array.isArray(model.fields) ? model.fields : []
   return allowedFields.includes(field)
+}
+
+async function _ensure_id_column(model) {
+  if (typeof model.loadDefinition === "function") {
+    await model.loadDefinition()
+  }
+  if (Array.isArray(model.fields) && model.fields.length > 0 && !model.fields.includes("id")) {
+    throw _bad_request("Model does not support id-based mutation")
+  }
+}
+
+function _filter_writable_params(params, route) {
+  const out = { ...params }
+  if (Array.isArray(route.writableFields) && route.writableFields.length > 0) {
+    const allowed = new Set(route.writableFields)
+    for (const key of Object.keys(out)) {
+      if (key !== "id" && !allowed.has(key)) {
+        delete out[key]
+      }
+    }
+  }
+  if (Array.isArray(route.readonlyFields) && route.readonlyFields.length > 0) {
+    for (const key of route.readonlyFields) {
+      if (key !== "id") {
+        delete out[key]
+      }
+    }
+  }
+  return out
 }
 
 function attachCrudRoutes(router, crudConfigs, logger) {
@@ -187,10 +234,7 @@ function attachCrudRoutes(router, crudConfigs, logger) {
             ctx.miolo.logger.warn(
               `[router] Invalid distinct_field rejected on CRUD ${route.name}: ${JSON.stringify(field)}`
             )
-            const err = new Error("Invalid distinct_field")
-            err.status = 400
-            err.expose = true
-            throw err
+            throw _bad_request("Invalid distinct_field")
           }
 
           // TODO : handle transactions
@@ -202,7 +246,10 @@ function attachCrudRoutes(router, crudConfigs, logger) {
 
       const route_save = async (ctx) => {
         await _crud_callback(ctx, "w", async (model, uinfo) => {
-          const params = ctx.request.body
+          if (!_is_plain_object(ctx.request.body)) {
+            throw _bad_request("Request body must be a JSON object")
+          }
+          const params = _filter_writable_params(ctx.request.body, route)
           if (uinfo?.fieldNames?.created_by) {
             params[uinfo.fieldNames.created_by] = uinfo.uid
           }
@@ -215,7 +262,19 @@ function attachCrudRoutes(router, crudConfigs, logger) {
 
       const route_update = async (ctx) => {
         await _crud_callback(ctx, "w", async (model, uinfo) => {
-          const params = ctx.request.body
+          if (!_is_plain_object(ctx.request.body)) {
+            throw _bad_request("Request body must be a JSON object")
+          }
+          if (!_is_valid_scalar_id(ctx.request.body.id)) {
+            throw _bad_request("Valid scalar 'id' is required for update")
+          }
+          await _ensure_id_column(model)
+
+          const params = _filter_writable_params(ctx.request.body, route)
+          // Prevent ownership tampering on update when useUserFields is enabled
+          if (uinfo?.fieldNames?.created_by) {
+            delete params[uinfo.fieldNames.created_by]
+          }
           if (uinfo?.fieldNames?.last_update_by) {
             params[uinfo.fieldNames.last_update_by] = uinfo.uid
           }
@@ -228,10 +287,17 @@ function attachCrudRoutes(router, crudConfigs, logger) {
 
       const route_delete = async (ctx) => {
         await _crud_callback(ctx, "w", async (model, _uinfo) => {
-          const params = ctx.request.body
+          if (!_is_plain_object(ctx.request.body)) {
+            throw _bad_request("Request body must be a JSON object")
+          }
+          if (!_is_valid_scalar_id(ctx.request.body.id)) {
+            throw _bad_request("Valid scalar 'id' is required for delete")
+          }
+          await _ensure_id_column(model)
+
           // TODO : handle transactions
           const options = { transaction: undefined }
-          const data = await model.delete({ id: params.id }, options)
+          const data = await model.delete({ id: ctx.request.body.id }, options)
           return data
         })
       }

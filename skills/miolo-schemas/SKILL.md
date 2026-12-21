@@ -1,329 +1,130 @@
 ---
 name: miolo-schemas
-description: Joi validation schemas and patterns for miolo applications. Use when implementing request/parameter validation for routes or database functions, creating reusable schema components, or using with_miolo_input_schema and with_miolo_output_schema wrappers.
+description: Joi validation schemas and patterns for miolo applications. Use when implementing request/parameter validation for routes or database functions, using miolo_schemas presets, or using with_miolo_input_schema and with_miolo_output_schema wrappers.
 ---
 
 # Miolo Validation Schemas
 
 Joi validation schema patterns for miolo routes and database functions.
 
-## Schema Wrappers: with_miolo_input_schema and with_miolo_output_schema
+## Built-in Presets: `miolo_schemas`
 
-Use `with_miolo_input_schema` to wrap route handlers and database functions to validate incoming parameters.
+Import reusable Joi presets directly from `"miolo"` (frozen object):
 
 ```javascript
-import { with_miolo_input_schema } from 'miolo'
-import Joi from 'joi'
+import Joi from "joi"
+import { miolo_schemas } from "miolo"
 
-// Define schema
-const todoSchema = Joi.object({
-  id: Joi.number().integer().optional(),
-  description: Joi.string().required(),
-  done: Joi.boolean().optional().default(false)
-})
-
-// Wrap function with schema
-async function _r_todo_upsave(ctx, params) {
-  // params are already validated here
-  const { id, description, done } = params
-  // ...
-}
-
-export const r_todo_upsave = with_miolo_input_schema(_r_todo_upsave, todoSchema)
+const {
+  req_int,        // Joi.number().integer().required()
+  opt_int,        // Joi.number().integer().optional().empty(null)
+  opt_int_null,   // Joi.number().integer().optional().allow(null)
+  opt_int_or_arr, // integer or array of integers, optional
+  opt_float,      // Joi.number().optional().empty(null)
+  opt_float_null, // Joi.number().optional().allow(null)
+  req_str,        // Joi.string().required()
+  opt_str,        // Joi.string().optional().empty(null)
+  opt_str_null,   // Joi.string().optional().allow(null)
+  bool_false,     // Joi.boolean().optional().default(false)
+  bool_true,      // Joi.boolean().optional().default(true)
+  bool_null       // Joi.boolean().optional().allow(null)
+} = miolo_schemas
 ```
 
-**Key benefits:**
-- Automatic validation before function execution (input) or before sending the response (output)
-- Validation errors handled automatically
-- Default values applied
-- Type coercion
-- Extraneous fields removed (diff log generated on output schemas)
+For app-specific presets (UUIDs, emails, enums, pagination), extend them in `src/server/utils/schema.mjs`.
 
-### Using `with_miolo_output_schema`
+## Using Schemas in Routes (`schema: { input, output }`)
 
-Use `with_miolo_output_schema` to ensure that data returned by a function matches the expected format, automatically stripping any extra properties not defined in the schema.
+Route definitions accept inline `schema.input` and `schema.output`:
 
 ```javascript
-import { with_miolo_output_schema } from 'miolo'
-import Joi from 'joi'
+import Joi from "joi"
 
-const todoOutputSchema = Joi.object({
-  ok: Joi.boolean().required(),
-  data: Joi.object({
-    id: Joi.number().required(),
-    description: Joi.string().required()
-  })
-})
-
-export const db_todo_insert = with_miolo_output_schema(_db_todo_insert, todoOutputSchema)
-```
-
-## Using Schemas in Routes
-
-Route definitions accept a `schema` object that can contain both `input` and `output` schemas:
-
-### Inline Schema (Route Definition)
-
-Define schema directly in route configuration:
-
-```javascript
-import Joi from 'joi'
-
-export default [{
-  prefix: 'api',
-  routes: [
-    {
-      method: 'GET',
-      url: '/todo/last_hours',
-      auth,
-      callback: r_todo_count_last_hours,
-      schema: {
-        input: Joi.object({
-          hours: Joi.number().min(1).max(24).required()
-        }),
-        output: Joi.object({
-          ok: Joi.boolean().required(),
-          data: Joi.number().required()
-        })
+export default [
+  {
+    prefix: "api",
+    auth,
+    routes: [
+      {
+        method: "POST",
+        url: "/user/save",
+        callback: r_user_save,
+        schema: {
+          // Strict allowlist of editable fields (blocks mass assignment of id/role/password)
+          input: Joi.object({
+            name: Joi.string().trim().min(1).max(120).required()
+          })
+        }
+      },
+      {
+        method: "GET",
+        url: "/todo/last_hours",
+        callback: r_todo_count_last_hours,
+        schema: {
+          input: Joi.object({
+            hours: Joi.number().min(1).max(24).required()
+          }),
+          // Inline `schema.output` validates `ctx.body.data` (NOT the outer `{ ok, data }` envelope)
+          output: Joi.object({
+            count: Joi.number().required()
+          })
+        }
       }
-    }
-  ]
-}]
+    ]
+  }
+]
 ```
 
-### Wrapper Schema (Function)
+### Important Route Schema Behavior
 
-Wrap the handler function with schema:
+- **Fail-closed on missing input:** Even on `GET`/`DELETE` requests with no `?` query string (`ctx.request.body === undefined`), `Joi.object(...)` schemas validate against `{}` so required fields are strictly enforced and rejected with **HTTP 400**.
+- **Output stripping:** Inline `schema.output` validates `ctx.body.data` with `{ stripUnknown: true }`, removing unexpected properties automatically. On validation failure, miolo returns **HTTP 500** (`"Internal Server Error"` in production, hiding internal details).
 
-```javascript
-import { with_miolo_input_schema } from 'miolo'
-import Joi from 'joi'
+## Function Wrappers: `with_miolo_input_schema` and `with_miolo_output_schema`
 
-const todoSchema = Joi.object({
-  done: Joi.bool().optional().default(false)
-})
-
-export default [{
-  prefix: 'api',
-  routes: [
-    {
-      method: 'POST',
-      url: '/todo/fake',
-      auth,
-      callback: with_miolo_input_schema(r_todo_insert_fake, todoSchema)
-    }
-  ]
-}]
-```
-
-## Using Schemas in Database Functions
-
-**Strongly recommended** to validate database function parameters:
+Wrap `db_*` functions (and optionally route handlers) so parameters are validated regardless of caller:
 
 ```javascript
-import { with_miolo_input_schema } from 'miolo'
-import Joi from 'joi'
-import { opt_int, bool_null, opt_str_null } from '#server/utils/schema.mjs'
+import Joi from "joi"
+import { miolo_schemas, with_miolo_input_schema } from "miolo"
 
-// Internal implementation
-async function _db_todo_read(ctx, filter) {
-  ctx.miolo.logger.verbose('[db_todo_read] Reading todos...')
-  
+const { req_int } = miolo_schemas
+
+async function _db_todo_delete(ctx, { id }) {
+  const uid = ctx?.session?.user?.id
   const conn = await ctx.miolo.db.get_connection()
-  const options = { transaction: undefined }
-  
-  // ... query logic
-  
-  return todos
+  const Todo = await conn.get_model("todo")
+  return await Todo.delete({ id, created_by: uid }, { transaction: undefined })
 }
 
-// Schema definition using partial schemas
-const todo_read_schema = Joi.object({
-  id: opt_int,
-  todo_id: opt_int,
-  description: opt_str_null,
-  done: bool_null
-})
-
-// Export wrapped function
-export const db_todo_read = with_miolo_input_schema(_db_todo_read, todo_read_schema)
+export const db_todo_delete = with_miolo_input_schema(
+  _db_todo_delete,
+  Joi.object({ id: req_int })
+)
 ```
 
-**Pattern:**
-1. Create private implementation function with `_` prefix
-2. Define schema using partial schemas from `utils/schema.mjs`
-3. Export wrapped function with `with_miolo_input_schema`
-
-## Partial Schemas (Reusable Components)
-
-Miolo provides common validation patterns in `src/server/utils/schema.mjs`:
+When using `with_miolo_output_schema` directly on a route handler (instead of inline `route.schema.output`), remember it wraps the handler's full return object (`{ ok, data }`):
 
 ```javascript
-import Joi from 'joi'
+import Joi from "joi"
+import { with_miolo_input_schema, with_miolo_output_schema } from "miolo"
 
-// Integer (optional)
-export const opt_int = Joi.number().integer().optional()
-
-// String (optional, nullable)
-export const opt_str_null = Joi.string().optional().allow(null)
-
-// Boolean (nullable)
-export const bool_null = Joi.boolean().optional().allow(null)
-
-// Email
-export const email = Joi.string().email().required()
-
-// Positive integer
-export const pos_int = Joi.number().integer().min(1).required()
-
-// ... add more as needed
-```
-
-**Usage:**
-```javascript
-import { opt_int, opt_str_null, email } from '#server/utils/schema.mjs'
-
-const userSchema = Joi.object({
-  id: opt_int,
-  email: email,
-  name: opt_str_null,
-  age: pos_int
-})
-```
-
-## Common Schema Patterns
-
-### Optional vs Required
-
-```javascript
-// Required field
-description: Joi.string().required()
-
-// Optional field
-id: Joi.number().integer().optional()
-
-// Optional with default
-done: Joi.boolean().optional().default(false)
-```
-
-### Nullable Fields
-
-```javascript
-// Allow null
-name: Joi.string().allow(null).optional()
-
-// Using partial schema
-name: opt_str_null
-```
-
-### Type Validation
-
-```javascript
-// Integer
-id: Joi.number().integer()
-
-// String with min/max length
-description: Joi.string().min(3).max(500)
-
-// Email
-email: Joi.string().email()
-
-// Boolean
-active: Joi.boolean()
-
-// Array
-tags: Joi.array().items(Joi.string())
-
-// Enum
-status: Joi.string().valid('pending', 'active', 'completed')
-```
-
-### Number Constraints
-
-```javascript
-// Range
-age: Joi.number().min(18).max(100)
-
-// Positive
-count: Joi.number().positive()
-
-// Integer only
-quantity: Joi.number().integer()
-```
-
-### String Constraints
-
-```javascript
-// Min/max length
-name: Joi.string().min(3).max(50)
-
-// Pattern (regex)
-code: Joi.string().pattern(/^[A-Z]{3}[0-9]{3}$/)
-
-// Case insensitive
-email: Joi.string().email().lowercase()
-
-// Trim whitespace
-username: Joi.string().trim()
-```
-
-### Conditional Validation
-
-```javascript
-const schema = Joi.object({
-  id: Joi.number().integer().optional(),
-  description: Joi.when('id', {
-    is: Joi.exist(),
-    then: Joi.string().optional(),  // Optional when updating
-    otherwise: Joi.string().required()  // Required when creating
+callback: with_miolo_output_schema(
+  with_miolo_input_schema(
+    r_todo_insert_fake,
+    Joi.object({ done: Joi.bool().optional().default(false) })
+  ),
+  Joi.object({
+    ok: Joi.bool(),
+    data: Joi.object({ id: Joi.number() })
   })
-})
+)
 ```
 
-## Best Practices
+## Security Best Practices
 
-1. **Always validate route parameters and outputs** - Use `schema: { input, output }` in route definition.
-2. **Strongly recommended for db functions** - Wrap all db_*() functions with schemas using `with_miolo_input_schema` or `with_miolo_output_schema`.
-3. **Use partial schemas** - Reuse common patterns from `utils/schema.mjs`
-4. **Add to partial schemas** - Extend `utils/schema.mjs` with new reusable patterns
-5. **Private + public pattern** - Use `_function_name` for implementation, export wrapped version
-6. **Default values** - Use `.default()` for optional fields with sensible defaults
-7. **Allow null carefully** - Only use `.allow(null)` when null is a valid business value
-8. **Validate early** - Validation should happen before any business logic
-9. **Remove unused properties** - `with_miolo_output_schema` ensures the client doesn't get extraneous fields.
-
-## Extending Partial Schemas
-
-Add new reusable patterns to `src/server/utils/schema.mjs`:
-
-```javascript
-// Add new partial schemas
-export const uuid = Joi.string().uuid().required()
-export const opt_uuid = Joi.string().uuid().optional()
-export const date_iso = Joi.date().iso().required()
-export const opt_date_iso = Joi.date().iso().optional()
-export const pagination = Joi.object({
-  page: Joi.number().integer().min(1).default(1),
-  limit: Joi.number().integer().min(1).max(100).default(20)
-})
-```
-
-Then use across your application:
-
-```javascript
-import { uuid, date_iso, pagination } from '#server/utils/schema.mjs'
-
-const eventSchema = Joi.object({
-  id: uuid,
-  created_at: date_iso,
-  ...pagination
-})
-```
-
-## Examples from miolo-sample
-
-See actual implementations:
-- `src/server/utils/schema.mjs` - Partial schema definitions
-- `src/server/io/db/todos/read.mjs` - Database function with schema
-- `src/server/io/db/todos/upsave.mjs` - Insert/update with schema
-- `src/server/routes/index.mjs` - Route schemas (inline and wrapper)
+1. **Always define strict allowlist schemas on mutations** — Prevents mass assignment (e.g. overwriting `id`, `role`, `active`, `password`, `google_id`).
+2. **Use `req_int` for required IDs** — Never use `opt_int` on `delete`/`update`/`toggle` inputs.
+3. **Bound string lengths and numeric ranges** — Add `.max(...)` on strings (e.g. `max(256)` for passwords/emails) and `.min(1).max(1000)` on `limit`.
+4. **Private + wrapped pattern** — Define `_db_*` internally and export `with_miolo_input_schema(_db_*, schema)`.
+5. **Strip unknown output fields** — Use `schema.output` on sensitive endpoints so internal DB columns never leak to clients.

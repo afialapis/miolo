@@ -10,7 +10,10 @@ import { init_context_middleware } from "./middleware/context/index.mjs"
 import { init_extra_middlewares } from "./middleware/extra.mjs"
 import { init_body_middleware } from "./middleware/http/body.mjs"
 import { init_catcher_middleware } from "./middleware/http/catcher.mjs"
-import { init_headers_middleware } from "./middleware/http/headers.mjs"
+import {
+  init_headers_middleware,
+  init_outbound_proxy_middleware
+} from "./middleware/http/headers.mjs"
 import { init_rate_limit_middleware } from "./middleware/http/ratelimit.mjs"
 import { init_request_middleware } from "./middleware/http/request.mjs"
 import { init_route_catch_js_error } from "./middleware/routes/catch_js_error.mjs"
@@ -28,26 +31,26 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
   // attach to app some custom miolo methods
   init_context_middleware(app, config)
 
+  // override koa's undocumented error handler early so all downstream errors are caught
+  init_catcher_middleware(app)
+
   // Vite Dev Server
   if (devInit) {
     await devInit(app, config)
   }
 
-  // CORS and other headers
+  // Reverse-proxy trust, security headers, CORS, and CSRF
   init_headers_middleware(app, config.http)
 
-  // Compress and body parser
-  init_body_middleware(app, config.http?.body)
-
-  // override koa's undocumented error handler
-  init_catcher_middleware(app)
-
-  // Rate Limits
+  // Rate Limits & IP Blacklist (before body parsing so blocked IPs don't consume memory/CPU)
   const authRateLimitPaths =
     config.auth?.passport?.enabled === true
       ? [config.auth.passport.local_url_login || "/login"]
       : []
   init_rate_limit_middleware(app, config.http?.ratelimit, authRateLimitPaths)
+
+  // Compress and body parser
+  init_body_middleware(app, config.http?.body)
 
   // Serve static files
   init_static_middleware(app, config.http?.static)
@@ -63,12 +66,12 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
     init_guest_auth_middleware(app, config.auth.guest, config?.session)
   }
 
-  if (config.auth.basic.enabled === true) {
-    init_basic_auth_middleware(app, config.auth.basic)
-  }
-
   if (config.auth.passport.enabled === true) {
     init_passport_auth_middleware(app, config.auth.passport, config?.session, config?.cache)
+  }
+
+  if (config.auth.basic.enabled === true) {
+    init_basic_auth_middleware(app, config.auth.basic)
   }
 
   // Middleware for catching and logging JS errors (after auth so ctx.session is available)
@@ -88,6 +91,9 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
   if (extra_middlewares) {
     init_extra_middlewares(app, extra_middlewares)
   }
+
+  // Outbound HTTP proxy (if configured as { path, target }), mounted after security & auth layers
+  init_outbound_proxy_middleware(app, config.http?.proxy)
 
   // Routes to /crud
   if (config?.routes) {

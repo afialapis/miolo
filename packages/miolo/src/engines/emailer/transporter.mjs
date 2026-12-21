@@ -1,5 +1,10 @@
 import nodemailer from "nodemailer"
-import { email_queue_an_email, email_queue_pop_pendings, email_queue_remove_ids } from "./queue.mjs"
+import {
+  email_queue_an_email,
+  email_queue_handle_failure,
+  email_queue_pop_pendings,
+  email_queue_remove_ids
+} from "./queue.mjs"
 
 const _logi = (logger, msg) => (logger?.info ? logger.info(msg) : console.log(msg))
 const _logs = (logger, msg) => (logger?.silly ? logger.silly(msg) : console.log(msg))
@@ -118,6 +123,7 @@ export function _init_emailer_transporter({ options, defaults, silent }) {
       // if (!emailString) break
       // const email = JSON.parse(emailString)
 
+      let sentCount = 0
       for (const email of pending) {
         if (email.count > 1) {
           _logs(
@@ -129,15 +135,17 @@ export function _init_emailer_transporter({ options, defaults, silent }) {
           _logs(logger, `[emailer] Sending queued email [${email.subject}]...`)
         }
 
-        send_email(email).then((res) => {
-          _logs(logger, `[emailer] Queued email [${email.subject}]sent ${res.ok ? "OK" : "NOT OK"}`)
-          if (res.ok) {
-            delete email_queue_remove_ids(email.ids, logger)
-          }
-        })
+        const res = await send_email(email, logger)
+        _logs(logger, `[emailer] Queued email [${email.subject}] sent ${res.ok ? "OK" : "NOT OK"}`)
+        if (res.ok) {
+          email_queue_remove_ids(email.ids, logger)
+          sentCount += 1
+        } else {
+          email_queue_handle_failure(email.ids, logger)
+        }
       }
-      _logs(logger, `[emailer] Sent emails ${pending.length} from queue`)
-      return pending.length
+      _logs(logger, `[emailer] Sent emails ${sentCount}/${pending.length} from queue`)
+      return sentCount
     } catch (error) {
       _loge(logger, `[emailer] Error sending emails queue: ${error}`)
       return -1

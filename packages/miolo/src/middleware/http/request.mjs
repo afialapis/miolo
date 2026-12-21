@@ -2,10 +2,13 @@ import { performance } from "node:perf_hooks"
 import { cyan, cyan_light, green, magenta, red, yellow } from "tinguir"
 
 import { geoip_localize_ip } from "../../engines/geoip/index.mjs"
-import { safe_stringify_redacted } from "../../engines/logger/redact.mjs"
+import { safe_stringify_redacted, sanitize_log_str } from "../../engines/logger/redact.mjs"
 import { get_client_ip } from "./ip.mjs"
 
 const DEFAULT_MAX_TRACKED_IPS = 10000
+
+const _is_level_enabled = (logger, level) =>
+  typeof logger?.isLevelEnabled === "function" ? logger.isLevelEnabled(level) : true
 
 /**
  * Middleware for feed and log the request
@@ -62,10 +65,11 @@ function init_request_middleware(app, config) {
     ctx.request.geoip = geo_info
 
     // Log something
-    const clurl =
+    const rawClurl =
       ctx.request.url.indexOf("?") >= 0
         ? ctx.request.url.substr(0, ctx.request.url.indexOf("?"))
         : ctx.request.url
+    const clurl = sanitize_log_str(rawClurl, 500)
     const geo_string = geo_enabled
       ? geo_info?.local === true
         ? ""
@@ -76,10 +80,12 @@ function init_request_middleware(app, config) {
           : ""
       : ""
     const sreq = `${magenta(ip)}${geo_string} ${cyan(ctx.request.method)} ${cyan(clurl)} [${cyan_light(ipCount)}/${cyan_light(ctx.requestId)}]`
-    const sbody = safe_stringify_redacted(ctx.request.body, 1000)
 
     logger.info(`${sreq} - START`)
-    logger.debug(`${sreq} - Body: ${sbody}`)
+    if (_is_level_enabled(logger, "debug")) {
+      const sbody = safe_stringify_redacted(ctx.request.body, 1000)
+      logger.debug(`${sreq} - Body: ${sbody}`)
+    }
 
     const begin_result = await reqConfig.onStart(ctx, {
       started,
@@ -105,7 +111,7 @@ function init_request_middleware(app, config) {
     } else if (status > 200 && status <= 299) {
       stcolor = yellow
       if (ctx.response.redirected && ctx.response.url) {
-        ststr += ` -> ${ctx.response.url}`
+        ststr += ` -> ${sanitize_log_str(ctx.response.url, 300)}`
       }
     } else {
       stcolor = red
@@ -118,13 +124,25 @@ function init_request_middleware(app, config) {
 
     const tname = elapsed < reqConfig.lazy ? "Ok" : elapsed < reqConfig.slow ? "lazy" : "slow"
 
-    const ssession = safe_stringify_redacted(ctx.session)
-    logger.debug(`${sreq} - Session: ${ssession.slice(0, 150)}...`)
-    logger.silly(`${sreq} - Session: ${ssession}`)
+    const debugEnabled = _is_level_enabled(logger, "debug")
+    const sillyEnabled = _is_level_enabled(logger, "silly")
+    if (debugEnabled || sillyEnabled) {
+      const ssession = safe_stringify_redacted(ctx.session)
+      if (debugEnabled) {
+        logger.debug(`${sreq} - Session: ${ssession.slice(0, 150)}...`)
+      }
+      if (sillyEnabled) {
+        logger.silly(`${sreq} - Session: ${ssession}`)
+      }
 
-    const rbody = safe_stringify_redacted(ctx.body)
-    logger.debug(`${sreq} - Response: ${rbody.slice(0, 150)}...`)
-    logger.silly(`${sreq} - Response: ${rbody}`)
+      const rbody = safe_stringify_redacted(ctx.body, sillyEnabled ? 4096 : 200)
+      if (debugEnabled) {
+        logger.debug(`${sreq} - Response: ${rbody.slice(0, 150)}...`)
+      }
+      if (sillyEnabled) {
+        logger.silly(`${sreq} - Response: ${rbody}`)
+      }
+    }
 
     await reqConfig.onDone(ctx, begin_result, {
       started,

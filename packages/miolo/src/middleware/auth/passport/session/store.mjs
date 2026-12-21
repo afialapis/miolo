@@ -7,14 +7,26 @@ class SessionStore {
     this.options = options
     this.logger = logger
     this._cache = undefined
+    this._initPromise = undefined
   }
 
   async initCache() {
-    if (this._cache === undefined) {
-      this.logger.silly(`[session-store] Initing store`)
-      this._cache = await cacheiro(this.options)
+    if (this._cache !== undefined) {
+      return this._cache
     }
-    return this._cache
+    if (!this._initPromise) {
+      this.logger.silly(`[session-store] Initing store`)
+      this._initPromise = cacheiro(this.options)
+        .then((cache) => {
+          this._cache = cache
+          return cache
+        })
+        .catch((err) => {
+          this._initPromise = undefined
+          throw err
+        })
+    }
+    return await this._initPromise
   }
 
   async closeCache() {
@@ -25,6 +37,8 @@ class SessionStore {
       } catch (error) {
         this.logger.warn(error)
       }
+      this._cache = undefined
+      this._initPromise = undefined
     }
   }
 
@@ -52,10 +66,16 @@ class SessionStore {
     let svalue
     try {
       svalue = JSON.stringify(sess)
-    } catch (_) {}
+    } catch (err) {
+      this.logger.error(`[session-store] Failed to serialize session: ${err?.message || err}`)
+      return
+    }
+    if (svalue === undefined) {
+      return
+    }
 
     // Rely on miolo settings for ttl / maxAge
-    await cache.setItem(key, svalue /*, maxAge*/)
+    await cache.setItem(key, svalue)
   }
 
   // biome-ignore lint/correctness/noUnusedFunctionParameters: keep definition for koa-session store
@@ -76,6 +96,11 @@ class SessionStore {
 
 export function init_session_cache_store(cacheConfig, logger) {
   const options = miolo_cacher_options_for_session({ cache: cacheConfig }, logger)
+  // Never serve sessions from stale per-process RAM when Redis is available;
+  // in multi-instance deployments "combined" keeps revoked/logged-out sessions alive in other nodes.
+  if (options?.type === "combined") {
+    options.type = "redis"
+  }
   const store = new SessionStore(options, logger)
   return store
 }

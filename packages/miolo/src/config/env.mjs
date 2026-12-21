@@ -32,20 +32,27 @@ export function init_env_config() {
   const [appName, srvDest] = getInfoFromPkg(proyEnvPath)
   const debug = process.env.DOTENVX_DEBUG === "true"
 
-  // miolo defaults
-  const libEnvPath = _get_miolo_config_path(proyEnvPath, appName)
-  if (libEnvPath) {
-    config({ path: libEnvPath, debug })
+  // Load in highest-to-lowest precedence without override so real OS / Docker / K8s
+  // environment variables are NEVER clobbered by on-disk .env files:
+  //   process.env (OS/container) > project .env > build .env > miolo default .env
+
+  // 1. Project root config
+  if (proyEnvPath) {
+    const rootEnvFile = path.join(proyEnvPath, ".env")
+    if (existsSync(rootEnvFile)) {
+      config({ path: rootEnvFile, debug })
+    }
   }
 
-  // Maybe miolo defs are on proyect's build folder
+  // 2. Project build folder defaults (if present)
   const buildEnvPath = _get_miolo_config_path_on_build(proyEnvPath, srvDest)
   if (buildEnvPath) {
     config({ path: buildEnvPath, debug })
   }
 
-  // proyect root config
-  if (proyEnvPath) {
-    config({ path: path.join(proyEnvPath, ".env"), override: true, debug })
+  // 3. Miolo fallback defaults
+  const libEnvPath = _get_miolo_config_path(proyEnvPath, appName)
+  if (libEnvPath) {
+    config({ path: libEnvPath, debug })
   }
 }

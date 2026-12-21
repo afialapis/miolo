@@ -25,6 +25,8 @@ const _get_cache_mother = async (config, logger) => {
   return _glob_cache_mother
 }
 
+const _is_dangerous_key = (k) => k === "__proto__" || k === "constructor" || k === "prototype"
+
 const _parse_version = (raw) => {
   if (raw === undefined || raw === null || raw === "") {
     return undefined
@@ -143,7 +145,7 @@ export function init_context_cache(config, logger) {
       )
       const versions = {}
       for (const [k, version] of entries) {
-        if (version !== undefined) {
+        if (version !== undefined && !_is_dangerous_key(k)) {
           versions[k] = version
         }
       }
@@ -162,7 +164,7 @@ export function init_context_cache(config, logger) {
       )
       const versions = {}
       for (const [itemKey, version] of entries) {
-        if (version !== undefined) {
+        if (version !== undefined && !_is_dangerous_key(itemKey)) {
           versions[itemKey] = version
         }
       }
@@ -187,7 +189,10 @@ export function init_context_cache(config, logger) {
       if (first !== -1 && second !== -1) {
         const ns = fullKey.slice(first + 1, second)
         const item = fullKey.slice(second + 1)
-        if (!versions[ns]) {
+        if (_is_dangerous_key(ns) || _is_dangerous_key(item)) {
+          continue
+        }
+        if (!Object.hasOwn(versions, ns)) {
           versions[ns] = {}
         }
         versions[ns][item] = version

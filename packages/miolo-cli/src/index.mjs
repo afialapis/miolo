@@ -11,7 +11,11 @@ export function miolo_client(context) {
   if (config?.socket?.enabled === true) {
     logger.verbose(`[miolo-cli] init_socket at ${config?.socket?.url || "default url"}`)
     const url = config?.socket?.url
-    const options = config?.socket?.options
+    const shouldAutoConnect = context?.authenticated === true || !config?.login_url
+    const options = {
+      autoConnect: shouldAutoConnect,
+      ...(config?.socket?.options || {})
+    }
     socket = init_socket(url, options)
     logger.verbose(
       `[miolo-cli] socket initiated at ${socket?.url || "default url"} with id ${socket?.id}`

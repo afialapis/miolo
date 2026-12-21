@@ -1,6 +1,5 @@
 import { createSession } from "koa-session"
 import { resolve_session_secret } from "../../../../config/secret.mjs"
-// import store_koa_redis from './store_koa_redis.mjs'
 import { init_session_cache_store } from "./store.mjs"
 
 /**
@@ -16,9 +15,8 @@ function init_session_middleware(app, sessionConfig, cacheConfig) {
   app.keys = [secret]
 
   const options = {
-    // store: store_koa_redis,
     store,
-    ...(sessionConfig.options || {})
+    ...(sessionConfig?.options || {})
   }
 
   app.context.miolo.session = {
@@ -27,6 +25,7 @@ function init_session_middleware(app, sessionConfig, cacheConfig) {
     destroyByKey: async (externalKey) => {
       if (!externalKey) return
       await store.destroy(externalKey, {})
+      app.context.miolo.io?.disconnectSession?.(externalKey)
     }
   }
 

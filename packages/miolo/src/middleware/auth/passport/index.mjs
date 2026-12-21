@@ -3,27 +3,10 @@ import Router from "@koa/router"
 import passport from "koa-passport"
 import { Strategy as GoogleStrategy } from "passport-google-oauth20"
 import LocalStrategy from "passport-local"
+import { mask_secret_id } from "../../../engines/logger/redact.mjs"
 import { init_session_middleware } from "./session/index.mjs"
 
-// local: {
-//   get_user_id:     (user, done) => done(null, user.id), // default
-//   find_user_by_id: (id, done) => done(null, {id: 1}),  // ok=> done(null, user)  err=> done(error, null)
-//   local_auth_user: (username, password, done) => done(null, {id: 1})
-//                    // auth=> done(null, user) noauth=> done(null, false, {message: ''}) err=> done(error, null)
-//   local_url_login : '/login',
-//   local_url_logout: '/logout',
-//   local_url_login_redirect: undefined
-//   local_url_logout_redirect: '/'
-//   google_auth_user: (accessToken, refreshToken, profile, done, ctx) => done(null, {id: 1})
-//                    // auth=> done(null, user) noauth=> done(null, false, {message: ''}) err=> done(error, null)
-//   google_client_id: 'your-google-client-id',
-//   google_client_secret: 'your-google-client-secret',
-//   google_url_login : '/auth/google',
-//   google_url_callback : '/auth/google/callback',
-//   google_url_logout: '/logout',
-//   google_url_login_redirect: undefined
-//   google_url_logout_redirect: '/'
-// }
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
 const def_get_user_id = async (user, _ctx) => user?.id
 
@@ -49,7 +32,7 @@ const _has_control_or_backslash = (str) => {
   return false
 }
 
-const _sanitize_redirect_url = (rawUrl, fallback = "/") => {
+export const _sanitize_redirect_url = (rawUrl, fallback = "/") => {
   if (typeof rawUrl !== "string" || _has_control_or_backslash(rawUrl)) {
     return fallback
   }
@@ -59,6 +42,10 @@ const _sanitize_redirect_url = (rawUrl, fallback = "/") => {
   try {
     const parsed = new URL(rawUrl, "http://miolo.local")
     if (parsed.origin !== "http://miolo.local") {
+      return fallback
+    }
+    // Re-check resolved pathname after dot-segment normalization (e.g. "/.//evil.com" -> "//evil.com")
+    if (!parsed.pathname.startsWith("/") || parsed.pathname.startsWith("//")) {
       return fallback
     }
     return `${parsed.pathname}${parsed.search}${parsed.hash}`
@@ -77,6 +64,37 @@ const _timing_safe_equal_str = (a, b) => {
     return false
   }
   return crypto.timingSafeEqual(bufA, bufB)
+}
+
+const _refresh_session_after_login = (ctx) => {
+  // koa-session@7 rotates ContextSession.externalKey on regenerate() without updating
+  // the existing Session instance's private #externalKey. Re-wrapping refreshes it.
+  if (ctx.session && typeof ctx.session.toJSON === "function") {
+    ctx.session = ctx.session.toJSON()
+  }
+  ctx.sessionId = ctx.session?.externalKey
+    ? ctx.getSessionStoreKey(ctx.session.externalKey)
+    : undefined
+}
+
+const _clear_existing_session_on_failure = async (ctx) => {
+  const prevExternalKey = ctx.session?.externalKey
+  const hadActiveSession = Boolean(ctx.session?.authenticated || ctx.session?.passport)
+  if (!hadActiveSession) {
+    // Do not mutate an empty session on failed login (avoids persisting 10-day zombie sessions)
+    ctx.sessionId = undefined
+    return
+  }
+  try {
+    if (typeof ctx.logout === "function") {
+      await ctx.logout()
+    }
+  } catch (_) {}
+  ctx.session = null
+  ctx.sessionId = undefined
+  if (prevExternalKey) {
+    ctx.miolo?.io?.disconnectSession?.(prevExternalKey)
+  }
 }
 
 const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig) => {
@@ -101,14 +119,17 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
     before_logout_callback
   } = options
 
+  const secureCookie =
+    sessionConfig?.options?.secure !== undefined
+      ? sessionConfig.options.secure === true
+      : process.env.NODE_ENV === "production"
+
   const browser_session_cookie_key = `${sessionConfig?.options?.key || "koa.sess"}.bsess`
   const browser_session_cookie_options = {
     httpOnly: true,
-    secure: sessionConfig?.options?.secure === true,
+    secure: secureCookie,
     sameSite: sessionConfig?.options?.sameSite || "lax"
   }
-
-  //const local_options = {}
 
   // fallback funcs
   const get_user_id_f = get_user_id || def_get_user_id
@@ -140,14 +161,12 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
             return done(null, uid || false)
           })
           .catch((error) => {
-            const msg = `Error serializing user: ${error}`
-            ctx?.miolo?.logger?.error(`[auth][passport] ${msg}`)
-            return done(null, false, { message: msg })
+            ctx?.miolo?.logger?.error(`[auth][passport] Error serializing user: ${error}`)
+            return done(null, false, { message: "Authentication failed" })
           })
       } catch (error) {
-        const msg = `Error serializing user: ${error}`
-        ctx?.miolo?.logger?.error(`[auth][passport] ${msg}`)
-        return done(null, false, { message: msg })
+        ctx?.miolo?.logger?.error(`[auth][passport] Error serializing user: ${error}`)
+        return done(null, false, { message: "Authentication failed" })
       }
     })
   }
@@ -167,14 +186,12 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
             return done(null, user || false)
           })
           .catch((error) => {
-            const msg = `Error deserializing user: ${error}`
-            ctx?.miolo?.logger?.error(`[auth][passport] ${msg}`)
-            return done(null, false, { message: msg })
+            ctx?.miolo?.logger?.error(`[auth][passport] Error deserializing user: ${error}`)
+            return done(null, false, { message: "Authentication failed" })
           })
       } catch (error) {
-        const msg = `Error deserializing user: ${error}`
-        ctx?.miolo?.logger?.error(`[auth][passport] ${msg}`)
-        return done(null, false, { message: msg })
+        ctx?.miolo?.logger?.error(`[auth][passport] Error deserializing user: ${error}`)
+        return done(null, false, { message: "Authentication failed" })
       }
     })
   }
@@ -183,6 +200,9 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
     { passReqToCallback: true },
     (req, username, password, done) => {
       const ctx = req?.ctx
+      if (typeof username !== "string" || typeof password !== "string") {
+        return done(null, false, { message: "Invalid credentials" })
+      }
       if (ctx) {
         ctx.sessionId = ctx.session?.externalKey
           ? ctx.getSessionStoreKey(ctx.session?.externalKey)
@@ -204,14 +224,12 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
             return done(null, user || false, { message: msg || "" })
           })
           .catch((error) => {
-            const msg = `Error local auth user: ${error}`
-            ctx?.miolo?.logger?.error(`[auth][passport] ${msg}`)
-            return done(null, false, { message: msg })
+            ctx?.miolo?.logger?.error(`[auth][passport] Error local auth user: ${error}`)
+            return done(null, false, { message: "Authentication failed" })
           })
       } catch (error) {
-        const msg = `Error local auth user: ${error}`
-        ctx?.miolo?.logger?.error(`[auth][passport] ${msg}`)
-        return done(null, false, { message: msg })
+        ctx?.miolo?.logger?.error(`[auth][passport] Error local auth user: ${error}`)
+        return done(null, false, { message: "Authentication failed" })
       }
     }
   )
@@ -227,7 +245,7 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
         clientSecret: google_client_secret,
         callbackURL: google_url_callback_f,
         passReqToCallback: true,
-        proxy: process.env.NODE_ENV === "production"
+        proxy: Boolean(app.proxy)
       },
       (req, accessToken, refreshToken, profile, done) => {
         const ctx = req?.ctx
@@ -252,14 +270,12 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
               return done(null, user || false, { message: msg || "" })
             })
             .catch((error) => {
-              const msg = `Error google auth user: ${error}`
-              ctx?.miolo?.logger?.error(`[auth][passport] ${msg}`)
-              return done(null, false, { message: msg })
+              ctx?.miolo?.logger?.error(`[auth][passport] Error google auth user: ${error}`)
+              return done(null, false, { message: "Authentication failed" })
             })
         } catch (error) {
-          const msg = `Error google auth user: ${error}`
-          ctx?.miolo?.logger?.error(`[auth][passport] ${msg}`)
-          return done(null, false, { message: msg })
+          ctx?.miolo?.logger?.error(`[auth][passport] Error google auth user: ${error}`)
+          return done(null, false, { message: "Authentication failed" })
         }
       }
     )
@@ -273,20 +289,27 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
 
   async function _ensure_ctx_user(ctx, next) {
     try {
-      if (ctx.session.authenticated) {
+      if (ctx.session?.authenticated) {
         if (!ctx.state.user) {
+          const prevExternalKey = ctx.session.externalKey
           ctx.miolo.logger.debug(
-            `[auth][passport] _ensure_ctx_user() - stale session detected (sessionId ${ctx.sessionId}), clearing`
+            `[auth][passport] _ensure_ctx_user() - stale session detected (sessionId ${mask_secret_id(ctx.sessionId)}), clearing`
           )
-          ctx.session.user = undefined
-          ctx.session.authenticated = false
-          ctx.session.auth_method = undefined
           ctx.sessionId = undefined
           ctx.cookies.set(browser_session_cookie_key, null, browser_session_cookie_options)
-          if (typeof ctx.logout === "function") {
-            await ctx.logout()
+          try {
+            if (typeof ctx.logout === "function") {
+              await ctx.logout()
+            }
+          } catch (logoutErr) {
+            ctx.miolo.logger.warn(
+              `[auth][passport] _ensure_ctx_user() logout error: ${logoutErr?.message || logoutErr}`
+            )
           }
           ctx.session = null
+          if (prevExternalKey) {
+            ctx.miolo?.io?.disconnectSession?.(prevExternalKey)
+          }
         } else {
           ctx.session.user = ctx.state.user
 
@@ -305,7 +328,9 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
           }
         }
       }
-    } catch (_) {}
+    } catch (error) {
+      ctx.miolo.logger.error(`[auth][passport] Error in _ensure_ctx_user: ${error}`)
+    }
     await next()
   }
   app.use(_ensure_ctx_user)
@@ -318,31 +343,29 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
       const hasErr = err !== undefined && err !== null
       if (noUser || hasErr) {
         ctx.miolo.logger.debug(`[auth][local] handleLocalLogIn() - user not authenticated`)
-        ctx.session.user = undefined
-        ctx.session.authenticated = false
-        ctx.session.auth_method = undefined
-        ctx.sessionId = undefined
-
-        // This will show error logs on the catcher middleware
-        // ctx.throw(401)
+        if (hasErr) {
+          ctx.miolo.logger.error(`[auth][local] handleLocalLogIn() error: ${err}`)
+        }
+        await _clear_existing_session_on_failure(ctx)
+        ctx.cookies.set(browser_session_cookie_key, null, browser_session_cookie_options)
 
         ctx.status = 401
-
         ctx.body = {
           ok: false,
           data: {
             user: undefined,
             authenticated: false,
-            info: info
+            info: hasErr ? { message: "Authentication failed" } : info
           },
-          error: err?.message || err?.stack || err
+          error: hasErr ? "Authentication failed" : undefined
         }
       } else {
         ctx.miolo.logger.debug(`[auth][local] handleLocalLogIn() - user authenticated`)
         // Wipe pre-auth session state; ctx.login() regenerates externalKey via SessionManager
         ctx.session = {}
         await ctx.login(user)
-        ctx.session.user = user // ctx.state.user
+        _refresh_session_after_login(ctx)
+        ctx.session.user = user
         ctx.session.authenticated = true
         ctx.session.auth_method = "local"
         ctx.cookies.set(browser_session_cookie_key, "1", browser_session_cookie_options)
@@ -381,7 +404,11 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
     const redirectUrl = _sanitize_redirect_url(ctx.query.redirect, fallbackRedirect)
     const state = crypto.randomBytes(32).toString("hex")
 
+    if (!ctx.session) {
+      ctx.session = {}
+    }
     ctx.session.oauth_google_state = state
+    ctx.session.oauth_google_state_exp = Date.now() + OAUTH_STATE_TTL_MS
     ctx.session.oauth_google_redirect = redirectUrl
 
     ctx.miolo.logger.info(
@@ -400,18 +427,21 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
     ctx.miolo.logger.debug(`[auth][google] handleGoogleCallback() - authenticating...`)
 
     const expectedState = ctx.session?.oauth_google_state
+    const stateExp = ctx.session?.oauth_google_state_exp
     const receivedState = ctx.query?.state
     const savedRedirect = ctx.session?.oauth_google_redirect
 
     // Single-use state: consume immediately to prevent replay
     if (ctx.session) {
       delete ctx.session.oauth_google_state
+      delete ctx.session.oauth_google_state_exp
       delete ctx.session.oauth_google_redirect
     }
 
-    if (!_timing_safe_equal_str(expectedState, receivedState)) {
+    const isStateExpired = typeof stateExp === "number" && stateExp < Date.now()
+    if (isStateExpired || !_timing_safe_equal_str(expectedState, receivedState)) {
       ctx.miolo.logger.warn(
-        `[auth][google] handleGoogleCallback() - invalid or missing OAuth state parameter`
+        `[auth][google] handleGoogleCallback() - invalid, expired, or missing OAuth state parameter`
       )
       ctx.status = 403
       ctx.body = {
@@ -424,24 +454,21 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
     return koaPassport.authenticate("google", async (err, user, info, _status) => {
       if (err || !user) {
         ctx.miolo.logger.debug(`[auth][google] handleGoogleCallback() - user not authenticated`)
-        ctx.session.user = undefined
-        ctx.session.authenticated = false
-        ctx.session.auth_method = undefined
-        ctx.sessionId = undefined
-
-        // This will show error logs on the catcher middleware
-        // ctx.throw(401)
+        if (err) {
+          ctx.miolo.logger.error(`[auth][google] handleGoogleCallback() error: ${err}`)
+        }
+        await _clear_existing_session_on_failure(ctx)
+        ctx.cookies.set(browser_session_cookie_key, null, browser_session_cookie_options)
 
         ctx.status = 401
-
         ctx.body = {
-          ok: err === undefined,
+          ok: false,
           data: {
             user: undefined,
             authenticated: false,
-            info: info
+            info: err ? { message: "Authentication failed" } : info
           },
-          error: err
+          error: err ? "Authentication failed" : undefined
         }
 
         ctx.redirect(_sanitize_redirect_url(google_url_logout_redirect, "/"))
@@ -450,7 +477,8 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
         // Wipe pre-auth session state; ctx.login() regenerates externalKey via SessionManager
         ctx.session = {}
         await ctx.login(user)
-        ctx.session.user = user // ctx.state.user
+        _refresh_session_after_login(ctx)
+        ctx.session.user = user
         ctx.session.authenticated = true
         ctx.session.auth_method = "google"
         ctx.cookies.set(browser_session_cookie_key, "1", browser_session_cookie_options)
@@ -476,10 +504,12 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
   }
 
   const handleLogOut = async (ctx, _next) => {
-    if (ctx.session?.authenticated) {
+    const hasSession = Boolean(ctx.session?.authenticated || ctx.session?.passport)
+    if (hasSession) {
       ctx.miolo.logger.debug(`[auth][passport] handleLogOut() - logging out...`)
 
       const authMethod = ctx.session.auth_method
+      const prevExternalKey = ctx.session.externalKey
 
       if (before_logout_callback) {
         try {
@@ -494,13 +524,22 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
       ctx.session.auth_method = undefined
       ctx.sessionId = undefined
 
-      if (typeof ctx.logout === "function") {
-        await ctx.logout()
+      try {
+        if (typeof ctx.logout === "function") {
+          await ctx.logout()
+        }
+      } catch (logoutErr) {
+        ctx.miolo.logger.warn(
+          `[auth][passport] handleLogOut() ctx.logout error: ${logoutErr?.message || logoutErr}`
+        )
       }
 
-      // Destroy session completely in store and expire session cookie
+      // Destroy session completely in store, disconnect active sockets, and expire session cookie
       ctx.session = null
       ctx.cookies.set(browser_session_cookie_key, null, browser_session_cookie_options)
+      if (prevExternalKey) {
+        ctx.miolo?.io?.disconnectSession?.(prevExternalKey)
+      }
 
       ctx.body = {
         ok: true,
@@ -518,12 +557,9 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
     } else {
       ctx.miolo.logger.debug(`[auth][passport] handleLogOut() - logging out (unauthed)...`)
 
-      // This will show error logs on the catcher middleware
-      // ctx.throw(401)
-
       ctx.status = 401
       ctx.body = {
-        ok: true,
+        ok: false,
         data: {
           user: undefined,
           authenticated: false
@@ -536,10 +572,12 @@ const init_passport_auth_middleware = (app, options, sessionConfig, cacheConfig)
   const login_router = new Router()
   login_router.post(local_url_login_f, handleLocalLogIn)
   login_router.post(local_url_logout_f, handleLogOut)
-  login_router.get(google_url_login_f, handleGoogleLogin)
-  login_router.get(google_url_callback_f, handleGoogleCallback)
-  if (google_url_logout_f !== local_url_logout_f) {
-    login_router.post(google_url_logout_f, handleLogOut)
+  if (google_client_id) {
+    login_router.get(google_url_login_f, handleGoogleLogin)
+    login_router.get(google_url_callback_f, handleGoogleCallback)
+    if (google_url_logout_f !== local_url_logout_f) {
+      login_router.post(google_url_logout_f, handleLogOut)
+    }
   }
 
   app.use(login_router.routes())

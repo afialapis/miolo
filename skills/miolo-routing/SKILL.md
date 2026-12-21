@@ -1,326 +1,185 @@
 ---
 name: miolo-routing
-description: API routing patterns for miolo applications. Use when creating or modifying API endpoints, registering routes, handling HTTP requests, or structuring server-side route handlers in miolo apps. For validation schemas, see miolo-schemas skill.
+description: API and CRUD routing patterns for miolo applications. Use when creating or modifying API endpoints, configuring CRUD routes, setting auth/before/after hooks, or structuring server-side route handlers in miolo apps. For validation schemas, see miolo-schemas skill.
 ---
 
 # Miolo Routing Patterns
 
-Standard patterns for creating API routes in miolo applications following miolo conventions.
+Standard patterns for creating Queries (API) and CRUD routes in miolo applications.
 
 ## Route Organization
 
-Routes are organized in `src/server/routes/` by domain/feature:
-
 ```
-src/server/routes/
-├── index.mjs          # Route registration array
-├── users/             # User-related endpoints
-│   └── user.mjs
-├── todos/             # Todo endpoints  
-│   ├── mod.mjs        # CRUD operations
-│   ├── read.mjs       # Read queries
-│   └── special.mjs    # Special operations
-└── [feature]/         # Additional feature routes
+src/server/
+├── miolo/routes/
+│   └── crud.mjs       # Auto-generated CRUD table routes
+└── routes/
+    ├── index.mjs      # Queries/API route registration array
+    ├── users/         # User endpoints (user.mjs)
+    ├── todos/         # Feature endpoints (read.mjs, mod.mjs, special.mjs)
+    └── [feature]/     # Additional feature routes
 ```
 
-## Route Registration Pattern
+## Queries (API) Route Registration
 
-All routes are registered in `src/server/routes/index.mjs` using miolo's route array format:
+Register API routes in `src/server/routes/index.mjs`. **Authentication is required by default (`require: true`)**; for JSON APIs, always use `action: "error", error_code: 401` (never `action: "redirect"`):
 
 ```javascript
-import { r_item_list, r_item_find } from './items/read.mjs'
-import { r_item_upsave, r_item_delete } from './items/mod.mjs'
+import Joi from "joi"
+import { r_item_list, r_item_find } from "./items/read.mjs"
+import { r_item_upsave, r_item_delete } from "./items/mod.mjs"
 
 const auth = {
   require: true,
-  action: 'redirect',
-  redirect_url: '/page/login'
+  action: "error",
+  error_code: 401
 }
 
-export default [{
-  prefix: 'api',
-  routes: [
-    { method: 'GET',  url: '/item/list',   auth, callback: r_item_list },
-    { method: 'GET',  url: '/item/find',   auth, callback: r_item_find },
-    { method: 'POST', url: '/item/save',   auth, callback: r_item_upsave },
-    { method: 'POST', url: '/item/delete', auth, callback: r_item_delete },
-  ]
-}]
+export default [
+  {
+    prefix: "api",
+    auth, // Default auth for all routes in this group
+    routes: [
+      // Explicitly opt out for public routes
+      {
+        method: "POST",
+        url: "/user/forgot",
+        auth: { require: false },
+        callback: r_forgot,
+        schema: {
+          input: Joi.object({
+            email: Joi.string().trim().email().max(254).required()
+          })
+        }
+      },
+
+      // Protected routes (inherit group auth -> HTTP 401 when unauthenticated)
+      { method: "GET", url: "/item/list", callback: r_item_list },
+      { method: "GET", url: "/item/find", callback: r_item_find },
+      { method: "POST", url: "/item/upsave", callback: r_item_upsave },
+      { method: "POST", url: "/item/delete", callback: r_item_delete }
+    ]
+  }
+]
 ```
 
-**Key elements:**
-- Export default array of route groups
-- Each group has `prefix` and `routes` array
-- Each route has `method`, `url`, optional `auth`, and `callback`
-- Import route handler functions from feature files
+**Auth options:**
+- `require`: `true` (default), `false` (public), or `"read-only"` (allows `GET`/`HEAD`, requires auth on any non-GET/HEAD method).
+- `action`: `"error"` (recommended for APIs/CRUD — throws `error_code`, default `401`) or `"redirect"` (only for browser navigation endpoints).
+- `before`: single async function or array of functions `(ctx) => boolean | [boolean, msg]`. Returning `false` aborts the route with **HTTP 403**.
+- `after`: single async function or array of functions `(ctx, body) => modifiedBody`.
 
 ## Creating Route Handlers
 
-### Basic Handler Structure
-
-Route handlers receive `(ctx, params)` and return `{ ok, data }` or `{ ok, error }`:
+Route handlers receive `(ctx, params)` and return `{ ok: true, data }` or `{ ok: false, error }`:
 
 ```javascript
-import { db_item_read } from '#server/io/db/items/read.mjs'
+import { db_item_read } from "#server/io/db/items/read.mjs"
 
 export async function r_item_list(ctx, params) {
   try {
-    ctx.miolo.logger.info('[r_item_list] Fetching items')
-    
+    ctx.miolo.logger.info("[r_item_list] Fetching items")
     const items = await db_item_read(ctx, params)
-    
-    ctx.miolo.logger.info('[r_item_list] Found items')
     return { ok: true, data: items }
-    
   } catch (error) {
     ctx.miolo.logger.error(`[r_item_list] Error: ${error}`)
-    return { ok: false, error: error?.message }
+    return { ok: false, error: "Could not load items" }
   }
 }
 ```
 
 **Handler conventions:**
-- Function names start with `r_` (route)
-- Take `(ctx, params)` as arguments
-- Return object with `ok` boolean
-- Include `data` on success, `error` on failure
-- Use `ctx.miolo.logger` for logging (`info` level)
-- Wrap in try/catch
+- Prefix function names with `r_`.
+- Always derive the acting user from `ctx.session.user.id` (never trust a client-supplied `user_id` or `id` for profile/password mutations!).
+- Keep handlers thin — place SQL in `io/db/` and caching in `io/cache/`.
+- Unexpected thrown errors return HTTP `500` with generic `"Internal Server Error"` in production.
 
-### Accessing Request Data
+### Inline Route Validation
 
 ```javascript
-export async function r_item_find(ctx, params) {
-  // params contains:
-  // - URL query parameters (?foo=bar)
-  // - POST body data
-  // - Already validated if schema provided
-  
-  const { id } = params
-  
-  // Access user from context
-  const user = ctx.state.user
-  
-  // Access logger
-  ctx.miolo.logger.info(`User ${user.id} requesting item ${id}`)
-  
-  return { ok: true, data: item }
-}
-```
-
-### CRUD Operations Example
-
-Complete CRUD implementation:
-
-```javascript
-// items/mod.mjs
-import { db_item_upsave } from '#server/io/db/items/upsave.mjs'
-import { db_item_delete } from '#server/io/db/items/delete.mjs'
-
-export async function r_item_upsave(ctx, params) {
-  try {
-    ctx.miolo.logger.info(`[r_item_upsave] Saving item ${params?.id || 'new'}`)
-    
-    const item = await db_item_upsave(ctx, params)
-    
-    ctx.miolo.logger.info(`[r_item_upsave] Saved item ${item.id}`)
-    return { ok: true, data: item }
-    
-  } catch (error) {
-    ctx.miolo.logger.error(`[r_item_upsave] Error: ${error}`)
-    return { ok: false, error: error?.message }
-  }
-}
-
-export async function r_item_delete(ctx, params) {
-  try {
-    ctx.miolo.logger.info(`[r_item_delete] Deleting item ${params.id}`)
-    
-    await db_item_delete(ctx, params)
-    
-    ctx.miolo.logger.info(`[r_item_delete] Deleted item ${params.id}`)
-    return { ok: true, data: { deleted: true } }
-    
-  } catch (error) {
-    ctx.miolo.logger.error(`[r_item_delete] Error: ${error}`)
-    return { ok: false, error: error?.message }
+{
+  url: "/todo/last_hours",
+  method: "GET",
+  auth,
+  callback: r_todo_count_last_hours,
+  schema: {
+    input: Joi.object({
+      hours: Joi.number().min(1).max(24).required()
+    }),
+    // Validates `ctx.body.data` (not the `{ ok, data }` envelope)
+    output: Joi.object({
+      count: Joi.number().required()
+    })
   }
 }
 ```
 
-### Request Validation with Joi
+## CRUD Routes (`src/server/miolo/routes/crud.mjs`)
 
-Add schema validation inline or as wrapper:
+For generic table CRUD endpoints (`/read`, `/find`, `/distinct`, `/key_list`, `/save`, `/update`, `/delete`), **always** configure:
+1. `auth: { require: true, action: "error", error_code: 401 }`
+2. `useUserFields` (`created_by` set on `/save`, `last_update_by` set on `/update`, `created_by` automatically stripped on `/update`)
+3. A `before` hook enforcing row-level ownership (or `writableFields` / `readonlyFields` to block mass assignment):
 
-**Inline schema:**
 ```javascript
-import Joi from 'joi'
+async function checkTodoOwnership(ctx) {
+  const uid = ctx?.session?.user?.id
+  if (!uid) return false
 
-export default [{
-  prefix: 'api',
-  routes: [
-    {
-      method: 'GET',
-      url: '/item/search',
-      auth,
-      callback: r_item_search,
-      schema: {
-        input: Joi.object({
-          query: Joi.string().min(3).required(),
-          limit: Joi.number().min(1).max(100).default(20)
-        }),
-        output: Joi.object({
-          ok: Joi.boolean().required(),
-          data: Joi.array().items(Joi.object()).required(),
-          error: Joi.string().optional()
-        })
+  if (ctx.method === "GET") {
+    const parsed = new URL(ctx.request.url, "http://miolo.local")
+    if (ctx.path.endsWith("/find")) {
+      const id = Number(parsed.searchParams.get("id"))
+      if (!Number.isInteger(id) || id <= 0) return false
+      const conn = await ctx.miolo.db.get_connection()
+      const row = await conn.selectOne("SELECT created_by FROM todo WHERE id = $1", [id], {})
+      return row?.created_by === uid
+    }
+    parsed.searchParams.set("created_by", String(uid))
+    ctx.request.url = `${parsed.pathname}${parsed.search}`
+    return true
+  }
+
+  if (ctx.path.endsWith("/update") || ctx.path.endsWith("/delete")) {
+    const id = Number(ctx.request.body?.id)
+    if (!Number.isInteger(id) || id <= 0) return false
+    const conn = await ctx.miolo.db.get_connection()
+    const row = await conn.selectOne("SELECT created_by FROM todo WHERE id = $1", [id], {})
+    return row?.created_by === uid
+  }
+
+  return true
+}
+
+export default [
+  {
+    prefix: "/crud",
+    auth: {
+      require: true,
+      action: "error",
+      error_code: 401
+    },
+    routes: [
+      {
+        name: "todo",
+        mode: "rw",
+        writableFields: ["description", "done"],
+        useUserFields: {
+          use: true,
+          fieldNames: {
+            created_by: "created_by",
+            last_update_by: "last_update_by"
+          }
+        },
+        before: checkTodoOwnership
       }
-    }
-  ]
-}]
-```
-
-**Wrapper function:**
-```javascript
-import { with_miolo_input_schema } from 'miolo'
-import Joi from 'joi'
-
-const itemSchema = Joi.object({
-  description: Joi.string().required(),
-  done: Joi.bool().optional().default(false)
-})
-
-export default [{
-  prefix: 'api',
-  routes: [
-    {
-      method: 'POST',
-      url: '/item/save',
-      auth,
-      callback: with_miolo_input_schema(r_item_upsave, itemSchema)
-    }
-  ]
-}]
-```
-
-## Authentication
-
-Configure authentication per route:
-
-```javascript
-// Require authentication
-const auth = {
-  require: true,
-  action: 'redirect',
-  redirect_url: '/page/login'
-}
-
-// Public route (no auth)
-{ method: 'GET', url: '/public/data', callback: r_public_data }
-
-// Protected route (with auth)
-{ method: 'GET', url: '/private/data', auth, callback: r_private_data }
-```
-
-Authenticated routes automatically have `ctx.state.user` populated.
-
-## Multi-file Organization
-
-For complex features, split into multiple files:
-
-```
-routes/todos/
-├── mod.mjs        # CRUD operations (upsave, delete, toggle)
-├── read.mjs       # Read operations (list, find)
-└── special.mjs    # Special operations (count, batch, etc.)
-```
-
-Each file exports handler functions, all registered in `routes/index.mjs`.
-
-## Common Patterns
-
-### Logging Pattern
-
-```javascript
-export async function r_item_operation(ctx, params) {
-  try {
-    ctx.miolo.logger.info(`[r_item_operation] Starting with id ${params.id}`)
-    
-    const result = await db_item_operation(ctx, params)
-    
-    ctx.miolo.logger.info(`[r_item_operation] Success for id ${params.id}`)
-    return { ok: true, data: result }
-    
-  } catch (error) {
-    ctx.miolo.logger.error(`[r_item_operation] Error for id ${params.id}: ${error}`)
-    return { ok: false, error: error?.message }
+    ]
   }
-}
+]
 ```
 
-### Error Handling
-
-```javascript
-export async function r_item_find(ctx, params) {
-  try {
-    const item = await db_item_find(ctx, params)
-    
-    if (!item) {
-      return { ok: false, error: 'Item not found' }
-    }
-    
-    return { ok: true, data: item }
-    
-  } catch (error) {
-    ctx.miolo.logger.error(`[r_item_find] Error: ${error}`)
-    return { ok: false, error: error?.message }
-  }
-}
-```
-
-## Adding a New Feature
-
-1. **Create database functions** in `src/server/io/db/feature/`:
-   ```javascript
-   // io/db/items/read.mjs
-   export async function db_item_read(ctx, params) { /* ... */ }
-   ```
-
-2. **Create route handlers** in `src/server/routes/feature/`:
-   ```javascript
-   // routes/items/mod.mjs
-   export async function r_item_list(ctx, params) { /* ... */ }
-   export async function r_item_upsave(ctx, params) { /* ... */ }
-   ```
-
-3. **Register routes** in `routes/index.mjs`:
-   ```javascript
-   import { r_item_list, r_item_upsave } from './items/mod.mjs'
-   
-   export default [{
-     prefix: 'api',
-     routes: [
-       { method: 'GET',  url: '/item/list', auth, callback: r_item_list },
-       { method: 'POST', url: '/item/save', auth, callback: r_item_upsave },
-     ]
-   }]
-   ```
-
-## Best Practices
-
-1. **Use database abstraction** - Never write SQL in routes, use `io/db/` functions
-2. **Consistent naming** - Routes start with `r_`, database functions with `db_`
-3. **Always log** - Use `ctx.miolo.logger` for all operations (`info`level)
-4. **Return consistent format** - Always `{ ok, data }` or `{ ok, error }`
-5. **Validate inputs (and outputs)** - Use Joi schemas for validation
-6. **Handle errors** - Wrap in try/catch, return meaningful errors
-7. **Check user access** - Use `ctx.state.user` to verify permissions
-8. **Keep handlers thin** - Business logic in `io/db/`, routes only handle HTTP
-
-## Examples from miolo-sample
-
-See actual implementations:
-- `src/server/routes/index.mjs` - Route registration
-- `src/server/routes/todos/mod.mjs` - CRUD handlers
-- `src/server/routes/todos/read.mjs` - Read operations
-- `src/server/routes/todos/special.mjs` - Custom operations
+**Built-in CRUD protections:**
+- `/distinct` validates `distinct_field` strictly against `model.fields` (`400` on invalid column).
+- `/update` and `/delete` require a valid scalar `id` and verify the table has an `id` column (`400` otherwise).
+- `/update` strips `created_by` automatically when `useUserFields.use === true`.
+- Never expose sensitive tables (like `account`) via generic CRUD routes.

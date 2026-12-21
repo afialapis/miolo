@@ -1,3 +1,5 @@
+import { safe_stringify_redacted, sanitize_log_str } from "../../engines/logger/redact.mjs"
+
 // ssr loader
 export const ssr_loader_make = (_app, ssrConfig) => {
   const ssr_loader = async (ctx) => {
@@ -8,7 +10,9 @@ export const ssr_loader_make = (_app, ssrConfig) => {
       }
     } catch (e) {
       const tit = "Error produced by loader in ssrConfig"
-      const inf = `URL: ${ctx.request.url}\nFields: ${JSON.stringify(ctx.request?.fields || {})}`
+      const safePath = sanitize_log_str(ctx.path || "/", 500)
+      const safeFields = safe_stringify_redacted(ctx.request?.fields || {}, 500)
+      const inf = `Path: ${safePath}\nFields: ${safeFields}`
       const det = e?.stack ? `${e.toString()}\n${e.stack}` : e.toString()
       const all = `${tit}\n${inf}\n${det}`
 

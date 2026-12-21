@@ -7,18 +7,33 @@ import path from "node:path"
 import test from "node:test"
 import { bodyParser } from "@koa/bodyparser"
 import Router from "@koa/router"
+import Joi from "joi"
 import Koa from "koa"
 import passport from "koa-passport"
 import { io as ioClient } from "socket.io-client"
 
+import { validatePort } from "../bin/create/validation.mjs"
 import createBin from "../bin/prod-bin/create-bin.mjs"
 import { pidFileCreate, pidFilePathFor, pidFileRead, pidFileRemove } from "../bin/run/pid.mjs"
 import stopServer from "../bin/run/stop.mjs"
 import make_config_defaults from "../src/config/defaults.mjs"
 import { is_unsafe_session_secret, resolve_session_secret } from "../src/config/secret.mjs"
-import { ipsum_set_ips } from "../src/engines/cron/ipsum.mjs"
+import { ipsum_download_file, ipsum_set_ips } from "../src/engines/cron/ipsum.mjs"
+import {
+  EMAIL_QUEUE,
+  email_queue_an_email,
+  email_queue_handle_failure,
+  email_queue_pop_pendings,
+  email_queue_remove_ids
+} from "../src/engines/emailer/queue.mjs"
+import { geoip_localize_ip } from "../src/engines/geoip/index.mjs"
 import buildErrorEmailBody from "../src/engines/logger/buildErrorEmailBody.mjs"
-import { mask_secret_id, safe_stringify_redacted } from "../src/engines/logger/redact.mjs"
+import {
+  mask_secret_id,
+  redact_sensitive,
+  safe_stringify_redacted,
+  sanitize_log_str
+} from "../src/engines/logger/redact.mjs"
 import Parser from "../src/engines/parser/Parser.mjs"
 import { init_socket } from "../src/engines/socket/index.mjs"
 import {
@@ -29,20 +44,31 @@ import {
 } from "../src/index.mjs"
 import { init_basic_auth_middleware } from "../src/middleware/auth/basic.mjs"
 import { init_guest_auth_middleware } from "../src/middleware/auth/guest.mjs"
-import { init_passport_auth_middleware } from "../src/middleware/auth/passport/index.mjs"
+import {
+  _sanitize_redirect_url,
+  init_passport_auth_middleware
+} from "../src/middleware/auth/passport/index.mjs"
+import { init_session_cache_store } from "../src/middleware/auth/passport/session/store.mjs"
 import { init_context_cache } from "../src/middleware/context/cache/index.mjs"
 import { miolo_cacher_options_for_session } from "../src/middleware/context/cache/options.mjs"
 import { init_body_middleware } from "../src/middleware/http/body.mjs"
 import { init_catcher_middleware } from "../src/middleware/http/catcher.mjs"
 import { CUSTOM_BLACKLIST_IPS } from "../src/middleware/http/custom_blacklist.mjs"
-import { init_headers_middleware } from "../src/middleware/http/headers.mjs"
+import {
+  init_headers_middleware,
+  init_outbound_proxy_middleware
+} from "../src/middleware/http/headers.mjs"
 import { get_client_ip, normalize_ip } from "../src/middleware/http/ip.mjs"
 import { init_rate_limit_middleware } from "../src/middleware/http/ratelimit.mjs"
 import { init_request_middleware } from "../src/middleware/http/request.mjs"
 import { init_route_catch_js_error } from "../src/middleware/routes/catch_js_error.mjs"
 import attachCrudRoutes from "../src/middleware/routes/router/crud/attachCrudRoutes.mjs"
 import attachQueriesRoutes from "../src/middleware/routes/router/queries/attachQueriesRoutes.mjs"
+import { query_string_to_json } from "../src/middleware/routes/router/utils.mjs"
+import { ssr_context_builder_make } from "../src/middleware/ssr/context.mjs"
 import { ssr_html_renderer_make } from "../src/middleware/ssr/html.mjs"
+import { init_ssr_render_middleware } from "../src/middleware/ssr/ssr_render.mjs"
+import { init_static_middleware } from "../src/middleware/static/index.mjs"
 
 const makeLogger = () => {
   const logs = { silly: [], debug: [], verbose: [], info: [], warn: [], error: [] }
@@ -1050,14 +1076,23 @@ test("security fixes: SSR context escaping and CRUD distinct validation", async 
       }
       assert.strictEqual(get_client_ip(spoofedCtx), "198.51.100.10")
 
-      // With app.proxy = true, ctx.ips / x-real-ip is honored
-      const proxiedCtx = {
+      // With app.proxy = true and maxIpsCount = 0 (unset), rightmost hop is trusted (anti-spoofing)
+      const proxiedSingleHopCtx = {
         app: { proxy: true },
         ip: "127.0.0.1",
-        ips: ["203.0.113.9", "10.0.0.1"],
-        headers: { "x-real-ip": "203.0.113.9" }
+        ips: ["1.2.3.4", "203.0.113.9"],
+        headers: { "x-real-ip": "9.9.9.9" }
       }
-      assert.strictEqual(get_client_ip(proxiedCtx), "203.0.113.9")
+      assert.strictEqual(get_client_ip(proxiedSingleHopCtx), "203.0.113.9")
+
+      // With app.proxy = true and maxIpsCount = 2, Koa already sliced ctx.ips to 2 trusted hops
+      const proxiedTwoHopCtx = {
+        app: { proxy: true, maxIpsCount: 2 },
+        ip: "127.0.0.1",
+        ips: ["203.0.113.9", "10.0.0.1"],
+        headers: {}
+      }
+      assert.strictEqual(get_client_ip(proxiedTwoHopCtx), "203.0.113.9")
 
       // 2. Live IPsum Set reload + auth brute-force rate limiter over HTTP
       const logger = makeLogger()
@@ -1928,6 +1963,722 @@ test("security fixes: SSR context escaping and CRUD distinct validation", async 
       const genStop = fs.readFileSync(path.join(binWorkDir, srvDest, "stop.mjs"), "utf8")
       assert.ok(genStart.includes(`appName = ${JSON.stringify("evil'); process.exit(99); //")}`))
       assert.ok(genStop.includes(`appName = ${JSON.stringify("evil'); process.exit(99); //")}`))
+    }
+  )
+
+  await suite.test(
+    "V2 Bloque 1: XFF anti-spoofing, case-insensitive/async auth limiter, CSRF scheme/Referer, CORS credentials guard, catcher headers, and redaction",
+    async (t) => {
+      // 1. CORS credentials: true without explicit non-wildcard origin must throw
+      const badCorsApp = new Koa()
+      badCorsApp.context.miolo = { logger: makeLogger() }
+      assert.throws(
+        () => init_headers_middleware(badCorsApp, { cors: { credentials: true } }),
+        /Refusing insecure CORS/
+      )
+      assert.throws(
+        () => init_headers_middleware(badCorsApp, { cors: { credentials: true, origin: "*" } }),
+        /Refusing insecure CORS/
+      )
+
+      // 2. Outbound proxy requires explicit path and target (no proxy.miolo.com default)
+      assert.throws(
+        () => init_outbound_proxy_middleware(badCorsApp, {}),
+        /requires explicit 'path'/
+      )
+
+      // 3. Expanded redaction & null-prototype output & log sanitization
+      const redacted = redact_sensitive({
+        sessionId: "sess-abc",
+        externalKey: "ext-123",
+        sid: "sid-456",
+        csrfToken: "csrf-789",
+        jwt: "eyJ.abc.def",
+        salt: "my-salt",
+        safe: "ok"
+      })
+      assert.strictEqual(Object.getPrototypeOf(redacted), null)
+      assert.strictEqual(redacted.sessionId, "[REDACTED]")
+      assert.strictEqual(redacted.externalKey, "[REDACTED]")
+      assert.strictEqual(redacted.sid, "[REDACTED]")
+      assert.strictEqual(redacted.csrfToken, "[REDACTED]")
+      assert.strictEqual(redacted.jwt, "[REDACTED]")
+      assert.strictEqual(redacted.salt, "[REDACTED]")
+      assert.strictEqual(redacted.safe, "ok")
+      assert.strictEqual(sanitize_log_str("hello\r\n\x1b[31mworld\x1b[0m"), "hello  world")
+
+      // 4. End-to-end HTTP server with proxy trust, rate limit (async whitelist), CSRF, catcher
+      const logger = makeLogger()
+      const app = new Koa()
+      app.context.miolo = { logger }
+      init_catcher_middleware(app)
+      init_headers_middleware(app, { proxy: true, maxIpsCount: 1 })
+      init_rate_limit_middleware(
+        app,
+        {
+          max: 100,
+          duration: 60000,
+          maxTrackedIps: 3,
+          ipsum_folder: "/nonexistent-ipsum-dir-for-test",
+          whitelist: async () => false,
+          auth: { max: 2, duration: 60000 }
+        },
+        ["/login"]
+      )
+      app.use((ctx) => {
+        if (ctx.path === "/boom") {
+          ctx.throw(500, "secret crash")
+        }
+        ctx.body = { ok: true, ip: get_client_ip(ctx) }
+      })
+
+      const server = http.createServer(app.callback())
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const { port } = server.address()
+      const baseUrl = `http://127.0.0.1:${port}`
+
+      t.after(async () => {
+        await new Promise((resolve) => server.close(resolve))
+      })
+
+      // XFF spoofing: attacker prepends 1.2.3.4, NGINX appends real 198.51.100.88 -> must resolve 198.51.100.88
+      const xffRes = await fetch(`${baseUrl}/ping`, {
+        headers: { "x-forwarded-for": "1.2.3.4, 198.51.100.88" }
+      }).then((r) => r.json())
+      assert.strictEqual(xffRes.ip, "198.51.100.88")
+
+      // Auth brute-force limiter blocks /LOGIN and /login/ (case/slash normalized) and awaits async whitelist
+      const ipBf = "203.0.113.55"
+      const r1 = await fetch(`${baseUrl}/LOGIN`, {
+        method: "POST",
+        headers: { "x-forwarded-for": ipBf }
+      })
+      const r2 = await fetch(`${baseUrl}/login/`, {
+        method: "POST",
+        headers: { "x-forwarded-for": ipBf }
+      })
+      const r3 = await fetch(`${baseUrl}/Login`, {
+        method: "POST",
+        headers: { "x-forwarded-for": ipBf }
+      })
+      assert.strictEqual(r1.status, 200)
+      assert.strictEqual(r2.status, 200)
+      assert.strictEqual(r3.status, 429)
+
+      // CSRF blocks http:// Origin against https:// request (scheme mismatch)
+      const schemeMismatch = await fetch(`${baseUrl}/action`, {
+        method: "POST",
+        headers: {
+          "x-forwarded-proto": "https",
+          origin: baseUrl
+        }
+      })
+      assert.strictEqual(schemeMismatch.status, 403)
+
+      // CSRF blocks cross-origin Referer when Origin & Sec-Fetch-Site are absent
+      const badReferer = await fetch(`${baseUrl}/action`, {
+        method: "POST",
+        headers: {
+          referer: "https://evil.example/form"
+        }
+      })
+      assert.strictEqual(badReferer.status, 403)
+
+      // Catcher preserves security headers and does not log query-string secrets
+      const boomRes = await fetch(`${baseUrl}/boom?token=SUPER_SECRET_QS_TOKEN`)
+      assert.strictEqual(boomRes.status, 500)
+      assert.strictEqual(boomRes.headers.get("x-content-type-options"), "nosniff")
+      assert.strictEqual(boomRes.headers.get("x-frame-options"), "DENY")
+      const errLogs = logger.logs.error.join("\n")
+      assert.ok(!errLogs.includes("SUPER_SECRET_QS_TOKEN"), "query string must not be logged")
+    }
+  )
+
+  await suite.test(
+    "V2 Bloque 2: Basic path normalization, session store redis override, rotated sessionId, no zombie sessions, Socket logout disconnect & isolation, secret entropy, guest fail-closed, and scrypt bounds",
+    async (t) => {
+      // 1. V2-05: combined cache type is forced to redis for session store
+      const sessStore = init_session_cache_store(
+        { default: { type: "combined", version: 1 } },
+        makeLogger()
+      )
+      assert.strictEqual(sessStore.options.type, "redis")
+
+      // 2. V2-16: _sanitize_redirect_url blocks dot-segment protocol-relative bypasses in a single pass
+      assert.strictEqual(_sanitize_redirect_url("/.//evil.com"), "/")
+      assert.strictEqual(_sanitize_redirect_url("/..//evil.com"), "/")
+      assert.strictEqual(_sanitize_redirect_url("/%2e//evil.com"), "/")
+      assert.strictEqual(_sanitize_redirect_url("/dashboard?tab=1#top"), "/dashboard?tab=1#top")
+
+      // 3. V2-17: resolve_session_secret replaces placeholder/low-entropy secrets with real random secret in non-prod
+      const prevEnv = process.env.NODE_ENV
+      t.after(() => {
+        if (prevEnv === undefined) delete process.env.NODE_ENV
+        else process.env.NODE_ENV = prevEnv
+      })
+      process.env.NODE_ENV = "development"
+      assert.strictEqual(is_unsafe_session_secret("0".repeat(32)), true)
+      const replaced = resolve_session_secret("00000000-0000-0000-0000-000000000000", makeLogger())
+      assert.notStrictEqual(replaced, "00000000-0000-0000-0000-000000000000")
+      assert.match(replaced, /^[0-9a-f]{64}$/)
+
+      // 4. V2-23: miolo_crypt handles uppercase legacy SHA-512 and rejects invalid scrypt params safely
+      const upperLegacy = miolo_crypt.sha512("pw-upper", "salt-x").toUpperCase()
+      const wrappedUpper = await miolo_crypt.wrapLegacyHash(upperLegacy)
+      assert.deepStrictEqual(await miolo_crypt.verifyPassword("pw-upper", wrappedUpper, "salt-x"), {
+        valid: true,
+        needsRehash: true
+      })
+      assert.deepStrictEqual(
+        await miolo_crypt.verifyPassword("pw", "scrypt$12345$8$1$salt$00".padEnd(150, "0")),
+        { valid: false, needsRehash: false }
+      )
+      assert.deepStrictEqual(
+        await miolo_crypt.verifyPassword(
+          "pw",
+          "scrypt$1048576$64$1$salt$deadbeefdeadbeefdeadbeefdeadbeef"
+        ),
+        { valid: false, needsRehash: false }
+      )
+
+      // 5. V2-15: guest auth with make_guest_token without verify_guest_token throws in prod
+      process.env.NODE_ENV = "production"
+      const prodGuestApp = new Koa()
+      prodGuestApp.context.miolo = { logger: makeLogger() }
+      assert.throws(
+        () =>
+          init_guest_auth_middleware(
+            prodGuestApp,
+            { make_guest_token: () => "custom-token" },
+            { secret: "a1b2c3d4e5f60718293a4b5c6d7e8f90" }
+          ),
+        /verify_guest_token/
+      )
+      process.env.NODE_ENV = "development"
+
+      // 6. V2-04: Basic auth path matching is case-insensitive & slash-normalized and rejects falsy user
+      const basicApp = new Koa()
+      basicApp.context.miolo = { logger: makeLogger() }
+      assert.throws(() => init_basic_auth_middleware(basicApp, {}), /auth_user must be a function/)
+      init_basic_auth_middleware(basicApp, {
+        paths: ["/admin/"],
+        auth_user: async (u, p) =>
+          u === "root" && p === "ok" ? { id: 1 } : u === "zero" ? 0 : null
+      })
+      basicApp.use((ctx) => {
+        ctx.body = { ok: true, path: ctx.path }
+      })
+      const basicSrv = http.createServer(basicApp.callback())
+      await new Promise((resolve) => basicSrv.listen(0, "127.0.0.1", resolve))
+      const basicUrl = `http://127.0.0.1:${basicSrv.address().port}`
+      t.after(() => new Promise((resolve) => basicSrv.close(resolve)))
+
+      assert.strictEqual((await fetch(`${basicUrl}/ADMIN/users`)).status, 401)
+      assert.strictEqual((await fetch(`${basicUrl}/admin`)).status, 401)
+      assert.strictEqual(
+        (
+          await fetch(`${basicUrl}/admin`, {
+            headers: { authorization: `Basic ${Buffer.from("zero:x").toString("base64")}` }
+          })
+        ).status,
+        401
+      )
+      assert.strictEqual((await fetch(`${basicUrl}/public`)).status, 200)
+
+      // 7. V2-06, V2-07, V2-16: Rotated externalKey, no zombie session, error hiding, Google routes disabled,
+      //    and Socket.IO disconnects on logout + isolates namespace ctx + handles bad .sig cleanly
+      const logger = makeLogger()
+      const app = new Koa()
+      const cacheConfig = {
+        default: { type: "memory", version: 1, clean: false },
+        session: { namespace: "test-v2-sess", ttl: 60000 }
+      }
+      const cache = init_context_cache({ cache: cacheConfig }, logger)
+      await cache.init()
+      app.context.miolo = { logger, cache }
+      app.use(bodyParser())
+
+      let afterLoginExternalKey
+      let afterLoginSessionId
+      init_passport_auth_middleware(
+        app,
+        {
+          find_user_by_id: async (id) => (id === 9 ? { id: 9, username: "alice" } : undefined),
+          local_auth_user: async (username, password) => {
+            if (username === "boom") {
+              throw new Error("SELECT secret_sql_error FROM internal_table")
+            }
+            return username === "alice" && password === "secret"
+              ? [{ id: 9, username: "alice" }, undefined]
+              : [undefined, "Invalid"]
+          },
+          after_login_callback: (ctx) => {
+            afterLoginExternalKey = ctx.session?.externalKey
+            afterLoginSessionId = ctx.sessionId
+          }
+        },
+        {
+          secret: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+          options: { key: "test.v2.sess", secure: false, sameSite: "lax" }
+        },
+        cacheConfig
+      )
+      await app.initSessionStore()
+
+      const server = http.createServer(app.callback())
+      app.http = { server }
+      let namespaceListenerCalled = false
+      let namespaceSeenUser
+      let namespaceSeenMiolo = false
+      init_socket(app, {
+        enabled: true,
+        userRooms: true,
+        ssr: { enabled: true },
+        namespaces: [
+          {
+            name: "mutate-test",
+            listener: (ctx) => {
+              namespaceListenerCalled = true
+              namespaceSeenUser = ctx.mioloUser
+              namespaceSeenMiolo = Boolean(ctx.miolo?.logger && ctx.socket?.id)
+              ctx.pollutedProp = "should-not-leak"
+            }
+          }
+        ]
+      })
+      const io = app.context.miolo.io
+
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const baseUrl = `http://127.0.0.1:${server.address().port}`
+      t.after(async () => {
+        await io.close()
+        await new Promise((resolve) => server.close(resolve))
+        await app.closeSessionStore()
+        await cache.close()
+      })
+
+      // Google routes not registered when google_client_id is unset
+      assert.strictEqual((await fetch(`${baseUrl}/auth/google`)).status, 404)
+
+      // Failed login hides DB exception details and does NOT persist a zombie session cookie
+      const boomLogin = await fetch(`${baseUrl}/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: "boom", password: "x" })
+      })
+      assert.strictEqual(boomLogin.status, 401)
+      const boomJson = await boomLogin.json()
+      assert.ok(!JSON.stringify(boomJson).includes("secret_sql_error"))
+      const boomCookies = boomLogin.headers.getSetCookie?.() || []
+      assert.ok(
+        !boomCookies.some((c) => c.startsWith("test.v2.sess=") && !c.startsWith("test.v2.sess=;")),
+        "failed login must not persist a zombie session cookie"
+      )
+
+      // Successful login rotates externalKey and exposes the NEW externalKey in after_login_callback
+      const loginRes = await fetch(`${baseUrl}/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: "alice", password: "secret" })
+      })
+      assert.strictEqual(loginRes.status, 200)
+      const setCookies = loginRes.headers.getSetCookie?.() || []
+      const cookieHeader = setCookies.map((c) => c.split(";")[0]).join("; ")
+      const sessCookiePair = setCookies
+        .map((c) => c.split(";")[0])
+        .find((c) => c.startsWith("test.v2.sess="))
+      const cookieExternalKey = sessCookiePair.slice("test.v2.sess=".length)
+      assert.strictEqual(afterLoginExternalKey, cookieExternalKey)
+      assert.ok(afterLoginSessionId?.includes(cookieExternalKey))
+
+      // Bad .sig cookie on WebSocket upgrade must reject cleanly without TypeError
+      const errCountBefore = logger.logs.error.length
+      const badSigClient = ioClient(baseUrl, {
+        transports: ["websocket"],
+        reconnection: false,
+        extraHeaders: {
+          cookie: `${sessCookiePair}; test.v2.sess.sig=tampered`,
+          origin: baseUrl
+        }
+      })
+      await new Promise((resolve) => badSigClient.once("connect_error", resolve))
+      badSigClient.close()
+      assert.strictEqual(logger.logs.error.length, errCountBefore)
+
+      // Valid socket connects, namespace listener does not pollute app.context, and POST /logout disconnects it
+      const authedClient = ioClient(baseUrl, {
+        transports: ["websocket"],
+        reconnection: false,
+        extraHeaders: { cookie: cookieHeader, origin: baseUrl }
+      })
+      await new Promise((resolve, reject) => {
+        authedClient.once("connect", resolve)
+        authedClient.once("connect_error", reject)
+      })
+      const errBeforeNs = logger.logs.error.length
+      authedClient.emit("mutate-test")
+      await new Promise((r) => setTimeout(r, 30))
+      assert.strictEqual(namespaceListenerCalled, true)
+      assert.strictEqual(namespaceSeenUser, 9)
+      assert.strictEqual(namespaceSeenMiolo, true)
+      assert.strictEqual(logger.logs.error.length, errBeforeNs)
+      assert.strictEqual(app.context.pollutedProp, undefined)
+
+      const disconnectedPromise = new Promise((resolve) => {
+        authedClient.once("disconnect", resolve)
+      })
+      const logoutRes = await fetch(`${baseUrl}/logout`, {
+        method: "POST",
+        headers: { cookie: cookieHeader }
+      })
+      assert.strictEqual(logoutRes.status, 200)
+      await disconnectedPromise
+      authedClient.close()
+    }
+  )
+
+  await suite.test(
+    "V2 Bloque 3: CRUD id/created_by guards, Queries undefined-body schema bypass fix, filter array/contains fixes, and SSR cache/method/user hardening",
+    async (t) => {
+      const prevEnv = process.env.NODE_ENV
+      t.after(() => {
+        if (prevEnv === undefined) delete process.env.NODE_ENV
+        else process.env.NODE_ENV = prevEnv
+      })
+
+      // 1. V2-19: miolo_db_make_filter handles contains:"true" and array operators safely
+      const [whereContainsTrue, valsContainsTrue] = miolo_db_make_filter(
+        { description: "true" },
+        { description: { alias: "t.description", contains: true } },
+        { fields: ["description"] }
+      )
+      assert.strictEqual(whereContainsTrue, " WHERE t.description ILIKE $1 ESCAPE '\\'")
+      assert.deepStrictEqual(valsContainsTrue, ["%true%"])
+
+      const [whereNotIn, valsNotIn] = miolo_db_make_filter(
+        { status: ["deleted", "archived"] },
+        { status: { op: "!=" } },
+        { fields: ["status"] }
+      )
+      assert.strictEqual(whereNotIn, " WHERE status NOT IN ($1:csv)")
+      assert.deepStrictEqual(valsNotIn, [["deleted", "archived"]])
+
+      assert.throws(
+        () =>
+          miolo_db_make_filter({ count: [1, 2] }, { count: { op: ">" } }, { fields: ["count"] }),
+        /Array value is not supported/
+      )
+      assert.throws(
+        () =>
+          miolo_db_make_filter(
+            { description: ["a"] },
+            { description: { contains: true } },
+            { fields: ["description"] }
+          ),
+        /Non-scalar value not allowed/
+      )
+
+      // 2. V2-10: CRUD update/delete require scalar id + id column, strip created_by on update;
+      //    Queries reject GET without query string when inputSchema has required fields & hide output errors in prod
+      const logger = makeLogger()
+      const app = new Koa()
+      let lastUpdatedParams = null
+      let deleteCalls = 0
+      const models = {
+        todo: {
+          fields: ["id", "title", "created_by", "last_update_by"],
+          update: async (params) => {
+            lastUpdatedParams = params
+            return 1
+          },
+          delete: async () => {
+            deleteCalls += 1
+            return 1
+          },
+          insert: async (params) => params
+        },
+        no_id_table: {
+          fields: ["code", "label"],
+          update: async () => {
+            throw new Error("should never execute update on table without id")
+          },
+          delete: async () => {
+            throw new Error("should never execute delete on table without id")
+          }
+        }
+      }
+      app.context.miolo = {
+        logger,
+        db: { get_model: async (name) => models[name] }
+      }
+      app.use(bodyParser())
+      app.use(async (ctx, next) => {
+        ctx.session = { authenticated: true, user: { id: 42 } }
+        await next()
+      })
+
+      const router = new Router()
+      attachCrudRoutes(
+        router,
+        [
+          {
+            prefix: "/crud",
+            routes: [
+              {
+                name: "todo",
+                url: "todo",
+                mode: "rw",
+                auth: { require: true, action: "error", error_code: 401 },
+                useUserFields: {
+                  use: true,
+                  fieldNames: { created_by: "created_by", last_update_by: "last_update_by" }
+                }
+              },
+              {
+                name: "no_id_table",
+                url: "no_id_table",
+                mode: "rw",
+                auth: { require: true, action: "error", error_code: 401 },
+                useUserFields: { use: false, fieldNames: {} }
+              }
+            ]
+          }
+        ],
+        logger
+      )
+
+      let reqCallbackRan = false
+      attachQueriesRoutes(
+        router,
+        [
+          {
+            prefix: "/api",
+            routes: [
+              {
+                url: "/req",
+                method: "GET",
+                auth: { require: false },
+                schema: {
+                  input: Joi.object({ id: Joi.number().integer().required() })
+                },
+                callback: async () => {
+                  reqCallbackRan = true
+                  return { ok: true, data: { hit: true } }
+                }
+              },
+              {
+                url: "/bad-out",
+                method: "GET",
+                auth: { require: false },
+                schema: {
+                  output: Joi.object({ count: Joi.number().required() })
+                },
+                callback: async () => ({ ok: true, data: { secret_leak: "hidden", count: "nope" } })
+              }
+            ]
+          }
+        ],
+        logger
+      )
+      app.use(router.routes())
+
+      const srv = http.createServer(app.callback())
+      await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve))
+      const baseUrl = `http://127.0.0.1:${srv.address().port}`
+      t.after(() => new Promise((resolve) => srv.close(resolve)))
+
+      // CRUD update without id -> 400
+      assert.strictEqual(
+        (
+          await fetch(`${baseUrl}/crud/todo/update`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ title: "no id" })
+          })
+        ).status,
+        400
+      )
+
+      // CRUD delete on table without id column -> 400
+      assert.strictEqual(
+        (
+          await fetch(`${baseUrl}/crud/no_id_table/delete`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ id: 1 })
+          })
+        ).status,
+        400
+      )
+      assert.strictEqual(deleteCalls, 0)
+
+      // CRUD update strips created_by and sets last_update_by
+      const updRes = await fetch(`${baseUrl}/crud/todo/update`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: 5, title: "ok", created_by: 999 })
+      })
+      assert.strictEqual(updRes.status, 200)
+      assert.strictEqual(lastUpdatedParams.created_by, undefined)
+      assert.strictEqual(lastUpdatedParams.last_update_by, 42)
+
+      // Queries GET without '?' must NOT bypass required Joi.object inputSchema
+      const missingParamRes = await fetch(`${baseUrl}/api/req`)
+      assert.strictEqual(missingParamRes.status, 400)
+      assert.strictEqual(reqCallbackRan, false)
+
+      // Queries output validation failure returns 500 and hides details in prod
+      process.env.NODE_ENV = "production"
+      const badOutRes = await fetch(`${baseUrl}/api/bad-out`)
+      assert.strictEqual(badOutRes.status, 500)
+      const badOutJson = await badOutRes.json()
+      assert.strictEqual(badOutJson.error, "Internal Server Error")
+      assert.ok(!JSON.stringify(badOutJson).includes("secret_leak"))
+
+      // 3. V2-20: SSR context strips sensitive user fields; SSR middleware blocks POST and sets no-store + Vary
+      const buildCtx = ssr_context_builder_make({}, {})
+      const built = buildCtx(
+        {
+          session: {
+            authenticated: true,
+            user: {
+              id: 7,
+              username: "alice",
+              password: "hashed-secret",
+              salt: "s",
+              totp_secret: "TOTP"
+            }
+          }
+        },
+        {},
+        {}
+      )
+      assert.deepStrictEqual(built.user, { id: 7, username: "alice" })
+
+      const ssrApp = new Koa()
+      ssrApp.context.miolo = { logger: { ...makeLogger(), level: "debug" } }
+      await init_ssr_render_middleware(
+        ssrApp,
+        {
+          http: { hostname: "internal.host", port: 8001, catcher_url: "/sys/jserror" },
+          auth: { passport: { local_url_login: "/login", local_url_logout: "/logout" } },
+          socket: { enabled: false },
+          build: { html: "", client: "", ssr: {} }
+        },
+        async () => "<div>ok</div>"
+      )
+      const ssrSrv = http.createServer(ssrApp.callback())
+      await new Promise((resolve) => ssrSrv.listen(0, "127.0.0.1", resolve))
+      const ssrUrl = `http://127.0.0.1:${ssrSrv.address().port}`
+      t.after(() => new Promise((resolve) => ssrSrv.close(resolve)))
+
+      const postSsr = await fetch(`${ssrUrl}/unmatched`, { method: "POST" })
+      assert.strictEqual(postSsr.status, 404)
+
+      const getSsr = await fetch(`${ssrUrl}/`)
+      assert.strictEqual(getSsr.status, 200)
+      assert.ok((getSsr.headers.get("cache-control") || "").includes("no-store"))
+      assert.ok((getSsr.headers.get("vary") || "").toLowerCase().includes("cookie"))
+      const htmlBody = await getSsr.text()
+      assert.ok(!htmlBody.includes("internal.host"), "prod SSR config must omit internal hostname")
+    }
+  )
+
+  await suite.test(
+    "V2 Bloque 4: port validation, ipsum HTTPS check, email queue failure eviction, Nodemailer file/URL guards, cache proto-pollution guard, geoip backoff, static decoded headers, qs & Parser",
+    async (t) => {
+      // 1. V2-11: validatePort rejects injection/out-of-range ports
+      assert.strictEqual(validatePort(8001), true)
+      assert.strictEqual(validatePort("443"), true)
+      assert.throws(() => validatePort("8001\nRUN evil"), /Invalid port/)
+      assert.throws(() => validatePort("0"), /Invalid port/)
+      assert.throws(() => validatePort("70000"), /Invalid port/)
+
+      // 2. V2-12: ipsum_download_file rejects non-HTTPS URLs
+      const ipsumResult = await new Promise((resolve) => {
+        ipsum_download_file(resolve, "http://127.0.0.1/evil", makeLogger())
+      })
+      assert.strictEqual(ipsumResult, "")
+
+      // 3. V2-13: EMAIL_QUEUE retries bounded and evicts permanently failed entries
+      for (const k of Object.keys(EMAIL_QUEUE)) delete EMAIL_QUEUE[k]
+      const queued = email_queue_an_email({
+        from: "a@example.com",
+        to: "b@example.com",
+        subject: "test",
+        text: "body"
+      })
+      assert.strictEqual(queued.ok, true)
+      const popped1 = email_queue_pop_pendings()
+      assert.strictEqual(popped1.length, 1)
+      email_queue_handle_failure(popped1[0].ids)
+      email_queue_handle_failure(popped1[0].ids)
+      email_queue_handle_failure(popped1[0].ids)
+      assert.strictEqual(EMAIL_QUEUE[queued.id], undefined)
+      email_queue_remove_ids([queued.id])
+
+      // 4. V2-21: Nodemailer disables local file & URL access by default
+      const mailDefaults = make_config_defaults().mail.options
+      assert.strictEqual(mailDefaults.disableFileAccess, true)
+      assert.strictEqual(mailDefaults.disableUrlAccess, true)
+
+      // 5. V2-21: get_cache_versions skips __proto__ keys (no prototype pollution)
+      const cache = init_context_cache(
+        { cache: { default: { type: "memory", version: 1, clean: false } } },
+        makeLogger()
+      )
+      await cache.init()
+      t.after(() => cache.close())
+      await cache.set_cache_version("__proto__", "pollutedV2", 999)
+      await cache.set_cache_version("ssr", "safeKey", 123)
+      const allVersions = await cache.get_cache_versions()
+      assert.strictEqual({}.pollutedV2, undefined)
+      assert.deepStrictEqual(allVersions, { ssr: { safeKey: 123 } })
+
+      // 6. V2-21: geoip treats RFC1918 private IPs as local and handles missing DB gracefully
+      assert.deepStrictEqual(geoip_localize_ip("10.0.0.5", {}, makeLogger()), {
+        local: true,
+        country: "",
+        city: ""
+      })
+      assert.deepStrictEqual(geoip_localize_ip("192.168.1.50", {}, makeLogger()), {
+        local: true,
+        country: "",
+        city: ""
+      })
+      const geoLogger = makeLogger()
+      assert.deepStrictEqual(
+        geoip_localize_ip("8.8.8.8", { db: "/nonexistent/GeoLite2.mmdb" }, geoLogger),
+        { country: "", city: "" }
+      )
+      assert.strictEqual(geoLogger.logs.error.length, 0)
+
+      // 7. V2-24: static header matching decodes percent-encoded paths (e.g. /%73w.js -> /sw.js)
+      const staticApp = new Koa()
+      staticApp.context.miolo = { logger: makeLogger() }
+      init_static_middleware(staticApp, {
+        headers: { "/sw.js": { "Cache-Control": "no-store" } }
+      })
+      staticApp.use((ctx) => {
+        ctx.body = "ok"
+      })
+      const staticSrv = http.createServer(staticApp.callback())
+      await new Promise((resolve) => staticSrv.listen(0, "127.0.0.1", resolve))
+      const staticUrl = `http://127.0.0.1:${staticSrv.address().port}`
+      t.after(() => new Promise((resolve) => staticSrv.close(resolve)))
+      const swRes = await fetch(`${staticUrl}/%73w.js`)
+      assert.strictEqual(swRes.headers.get("cache-control"), "no-store")
+
+      // 8. V2-24: query_string_to_json & Parser edge cases
+      const qsParsed = query_string_to_json("/x?a=%20%20&b=Infinity&c=0x10&d=42")
+      assert.strictEqual(qsParsed.a, "  ")
+      assert.strictEqual(qsParsed.b, "Infinity")
+      assert.strictEqual(qsParsed.c, "0x10")
+      assert.strictEqual(qsParsed.d, 42)
+
+      const p = new Parser()
+      assert.strictEqual(p.parse_field_str({}, "toString", false, "fallback"), "fallback")
+      assert.throws(() => p.parse_value_str({ toString: 1 }, true), Error)
     }
   )
 })

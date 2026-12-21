@@ -1,202 +1,86 @@
 ---
 name: miolo-session-context
-description: Session and context management for miolo applications. Use when working with user authentication, session state, context properties in routes/middleware (backend), or useMioloContext/SessionProvider (client). For permissions, fetcher, and SSR, see separate skills.
+description: Session and context management for miolo applications. Use when working with user authentication, session state, context properties in routes/middleware (backend), or useMioloContext/SessionProvider (client).
 ---
 
 # Miolo Session & Context Management
 
-Session and authentication context management in miolo applications (backend and client).
+Session and authentication context management across backend (`ctx`) and client (`useMioloContext` / `useSessionContext`).
 
 ## Backend (Server-Side Context)
 
-In route handlers and middleware, the `ctx` object provides access to request data and session state.
-
-### Request Properties
-
-Access request data through `ctx.request`:
+### Request & Miolo Properties
 
 ```javascript
-export async function r_create_item(ctx, params) {
-  // Request body (POST data)
-  const body = ctx.request.body
-  
-  // Client IP address
-  const clientIp = ctx.request.ip
-  
-  ctx.miolo.logger.info(`Request from IP: ${clientIp}`)
-  
-  return { ok: true, data: body }
+export async function r_example(ctx, params) {
+  const body = ctx.request.body   // Parsed JSON/form body or GET query params
+  const clientIp = ctx.request.ip // Spoofing-resistant client IP
+  const logger = ctx.miolo.logger // Winston logger
+  const crypt = ctx.miolo.crypt   // Password & token crypto helpers
+
+  const uid = ctx.session?.user?.id
+  const isAuth = ctx.session?.authenticated === true
+  const authMethod = ctx.session?.auth_method // "local" | "google" | "basic" | "guest"
+
+  return { ok: true, data: { uid, isAuth, authMethod } }
 }
 ```
 
-**Available properties:**
-- `ctx.request.body` - POST/PUT request body
-- `ctx.request.ip` - Client IP address
+**Session properties:**
+- `ctx.session.user` — Authenticated user object (sensitive keys like `password`/`salt`/`secret` are automatically stripped before SSR serialization).
+- `ctx.session.authenticated` — Boolean authentication status.
+- `ctx.session.auth_method` — `"local"`, `"google"`, `"basic"`, or `"guest"`.
+- `ctx.session.token` — Guest JWT token (guest auth only).
+- `ctx.miolo.session.destroyByKey(externalKey)` — Programmatically revoke a session in Redis and disconnect its active Socket.IO connections.
 
-### Session Properties (All Auth Methods)
+**Passport methods on `ctx`:**
+- `ctx.isAuthenticated()` / `ctx.isUnauthenticated()`
+- `await ctx.login(user)` — Used internally by Miolo's `/login` and OAuth callback handlers (rotates `externalKey` automatically).
+- `await ctx.logout()` — Async; Miolo's `POST /logout` handler runs `await ctx.logout()`, sets `ctx.session = null`, clears cookies, and disconnects sockets.
 
-Common session properties available regardless of auth strategy:
+> **Logging rule:** Never log raw `ctx.sessionId`, passwords, or tokens. Miolo's `redact_sensitive` and `mask_secret_id` helpers automatically redact secrets in framework logs.
 
-```javascript
-export async function r_get_profile(ctx, params) {
-  // User object (null if not authenticated)
-  const user = ctx.session.user
-  
-  // Authentication status (boolean)
-  const isAuth = ctx.session.authenticated
-  
-  // Token (if using guest auth)
-  const token = ctx.session.token
-  
-  if (!ctx.session.authenticated) {
-    return { ok: false, error: 'Not authenticated' }
-  }
-  
-  return { ok: true, data: ctx.session.user }
-}
-```
-
-**Available properties:**
-- `ctx.session.user` - User object (or `null`)
-- `ctx.session.authenticated` - Boolean authentication status
-- `ctx.session.auth_method` - Authentication method (local, google, etc.)
-- `ctx.session.token` - Auth token (guest auth only)
-
-### Credentials Auth Methods
-
-When using local authentication strategy, additional methods are available:
-
-```javascript
-export async function r_user_login(ctx, params) {
-  const { username, password } = params
-  
-  // Attempt login
-  await ctx.login(username, password)
-  
-  // Check authentication status
-  if (ctx.isAuthenticated()) {
-    ctx.miolo.logger.info(`User ${ctx.state.user.id} logged in`)
-    return { ok: true, user: ctx.state.user }
-  }
-  
-  return { ok: false, error: 'Invalid credentials' }
-}
-
-export async function r_user_logout(ctx, params) {
-  ctx.logout()
-  return { ok: true }
-}
-
-export async function r_protected_route(ctx, params) {
-  // Check if NOT authenticated
-  if (ctx.isUnauthenticated()) {
-    return { ok: false, error: 'Authentication required' }
-  }
-  
-  // Access authenticated user
-  const user = ctx.state.user
-  
-  return { ok: true, data: user }
-}
-```
-
-**Available methods (local auth):**
-- `ctx.isAuthenticated()` - Returns `true` if user is authenticated
-- `ctx.isUnauthenticated()` - Returns `true` if user is NOT authenticated
-- `await ctx.login(username, password)` - Attempt to authenticate user
-- `ctx.logout()` - End user session
-
-**User access:**
-- `ctx.state.user` - Authenticated user object (local auth)
-- `ctx.session.user` - User object (all auth methods)
-
-### Backend Usage Example
-
-Complete route handler using session:
-
-```javascript
-export async function r_user_operation(ctx, params) {
-  try {
-    // Check authentication
-    if (!ctx.session.authenticated) {
-      return { ok: false, error: 'Authentication required' }
-    }
-    
-    // Access user data
-    const userId = ctx.session.user.id
-    const userEmail = ctx.session.user.email
-    
-    // Log with user context
-    ctx.miolo.logger.info(`[r_user_operation] User ${userId} performing operation`)
-    
-    // Perform operation
-    const result = await db_user_operation(ctx, { 
-      ...params, 
-      user_id: userId 
-    })
-    
-    return { ok: true, data: result }
-    
-  } catch (error) {
-    ctx.miolo.logger.error(`[r_user_operation] Error: ${error}`)
-    return { ok: false, error: error?.message }
-  }
-}
-```
+---
 
 ## Client-Side (React Context)
 
-### useMioloContext Hook
-
-The `useMioloContext` hook from `miolo-react` provides core session functionality:
+### `useMioloContext()` Hook (`miolo-react`)
 
 ```javascript
-import { useMioloContext } from 'miolo-react'
+import { useMioloContext } from "miolo-react"
 
 function MyComponent() {
-  const { 
-    user, 
-    updateUser, 
-    authenticated, 
-    fetcher,
-    login, 
-    logout,
-    useSsrData 
+  const {
+    user,          // User object (or undefined when unauthenticated)
+    updateUser,    // (newUser) => void
+    authenticated, // boolean
+    fetcher,       // Fetcher instance (auto-attaches x-socket-id & handles 401)
+    socket,        // Socket.IO client instance (auto-connects on login, disconnects on logout)
+    logger,        // Client logger
+    localLogin,    // async ({ username, password }) => { authenticated, user, message, config }
+    googleLogin,   // (redirect = "/") => void (navigates to /auth/google)
+    logout,        // async () => { user: undefined, authenticated: false }
+    useSsrData,    // (name, options) => { data, setData, refresh, invalidate, error, ok, ready }
+    authMethod     // "local" | "google" | ...
   } = useMioloContext()
-
-  if (!authenticated) {
-    return <div>Please log in</div>
-  }
-
-  return (
-    <div>
-      <h1>Welcome {user.name}</h1>
-      <button onClick={logout}>Logout</button>
-    </div>
-  )
 }
 ```
 
-**Available properties:**
-- `user` - User object (or `null` if not authenticated)
-- `updateUser(userData)` - Update user data in context
-- `authenticated` - Boolean authentication status
-- `fetcher` - Fetch wrapper with auth (see miolo-fetcher skill)
-- `login(credentials)` - Authenticate user
-- `logout()` - End session
-- `useSsrData()` - Access SSR data (see miolo-ssr skill)
+### Automatic Lifecycle Behavior in `MioloContextProvider`
 
-### SessionProvider Wrapper
+- **On `localLogin(credentials)`:** Posts to `/login`, updates `user`/`authenticated` in context, and connects `socket` immediately (no page reload needed).
+- **On `logout()`:** Posts to `POST /logout`, disconnects `socket`, clears all `ssr-cache-*` IndexedDB entries via `clearSsrCache()`, and resets `authenticated: false`.
+- **On HTTP `401` from any `fetcher` call:** `fetcher.set_on_unauthorized` triggers automatically — clears `ssr-cache-*` in IndexedDB, disconnects `socket`, and resets `authenticated: false` so `<Index />` renders `<IndexOffline />` (`<Login />`).
 
-The application typically wraps `useMioloContext` in a `SessionProvider` for additional functionality:
+### `SessionProvider` Wrapper
 
 **File:** `src/cli/context/session/SessionProvider.jsx`
 
 ```javascript
-import { useState, useEffect } from 'react'
-import { useMioloContext } from 'miolo-react'
-import SessionContext from './SessionContext.mjs'
-import makePermissioner from './makePermissioner.mjs'
+import { useMioloContext } from "miolo-react"
+import { useEffect, useState } from "react"
+import makePermissioner from "./makePermissioner.mjs"
+import SessionContext from "./SessionContext.mjs"
 
 const SessionProvider = ({ children }) => {
   const { user, ...props } = useMioloContext()
@@ -205,13 +89,9 @@ const SessionProvider = ({ children }) => {
   useEffect(() => {
     setPermiss(makePermissioner(user))
   }, [user])
-  
+
   return (
-    <SessionContext.Provider value={{
-      session: user, 
-      permiss, 
-      ...props
-    }}>
+    <SessionContext.Provider value={{ session: user, permiss, ...props }}>
       {children}
     </SessionContext.Provider>
   )
@@ -220,178 +100,38 @@ const SessionProvider = ({ children }) => {
 export default SessionProvider
 ```
 
-**Adds:**
-- `session` - Alias for user object
-- `permiss` - Permissions object (see miolo-permissions skill)
-- Passes through all `useMioloContext` properties
+> **Security reminder:** Frontend `permiss` is for **UI visibility only**. Always enforce authorization and row-level ownership in backend routes and `io/db/` queries.
 
-### useSessionContext Hook
-
-Access the wrapped session context:
-
-**File:** `src/cli/context/session/useSessionContext.mjs`
+### Client Login Flow Example
 
 ```javascript
-import { useContext } from 'react'
-import SessionContext from './SessionContext.mjs'
+import useSessionContext from "#cli/context/session/useSessionContext.mjs"
 
-export default function useSessionContext() {
-  const context = useContext(SessionContext)
-  
-  if (!context) {
-    throw new Error('useSessionContext must be used within SessionProvider')
-  }
-  
-  return context
-}
-```
+function LoginForm() {
+  const { localLogin, googleLogin } = useSessionContext()
 
-**Usage:**
-```javascript
-import useSessionContext from '#cli/context/session/useSessionContext.mjs'
-
-function ProfilePage() {
-  const { 
-    session,      // User object
-    permiss,      // Permissions
-    authenticated,
-    logout 
-  } = useSessionContext()
-
-  if (!authenticated) {
-    return <LoginPage />
-  }
-
-  return (
-    <div>
-      <h1>{session.name}</h1>
-      <p>{session.email}</p>
-      {permiss.can('admin') && <AdminPanel />}
-      <button onClick={logout}>Logout</button>
-    </div>
-  )
-}
-```
-
-## Client-Side Usage Examples
-
-### Login Flow
-
-```javascript
-import { useMioloContext } from 'miolo-react'
-
-function LoginPage() {
-  const { login } = useMioloContext()
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-
-  const handleSubmit = async (e) => {
-    e.preventDefault()
-    
-    const result = await login({ username, password })
-    
-    if (result.ok) {
-      // Login successful, user context updated automatically
-      navigate('/dashboard')
-    } else {
-      alert(result.error)
+  const handleSubmit = async (username, password) => {
+    const res = await localLogin({ username, password })
+    if (!res?.authenticated) {
+      // Display res?.message || "Credenciales incorrectas"
     }
   }
-
-  return (
-    <form onSubmit={handleSubmit}>
-      <input 
-        value={username} 
-        onChange={(e) => setUsername(e.target.value)} 
-      />
-      <input 
-        type="password"
-        value={password} 
-        onChange={(e) => setPassword(e.target.value)} 
-      />
-      <button type="submit">Login</button>
-    </form>
-  )
 }
 ```
 
-### Protected Component
+### Updating User Profile
 
 ```javascript
-import useSessionContext from '#cli/context/session/useSessionContext.mjs'
-
-function ProtectedComponent() {
-  const { authenticated, session } = useSessionContext()
-
-  if (!authenticated) {
-    return null  // Or redirect to login
-  }
-
-  return (
-    <div>
-      <h2>Protected Content</h2>
-      <p>User ID: {session.id}</p>
-    </div>
-  )
-}
-```
-
-### Update User Data
-
-```javascript
-import { useMioloContext } from 'miolo-react'
+import useSessionContext from "#cli/context/session/useSessionContext.mjs"
 
 function ProfileEditor() {
-  const { user, updateUser } = useMioloContext()
+  const { session, fetcher, updateUser } = useSessionContext()
 
-  const handleUpdate = async (newData) => {
-    const response = await fetch('/api/user/update', {
-      method: 'POST',
-      body: JSON.stringify(newData)
-    })
-    
-    const result = await response.json()
-    
-    if (result.ok) {
-      // Update user in context
-      updateUser(result.data)
+  const handleSave = async (name) => {
+    const res = await fetcher.post("/api/user/save", { name })
+    if (res.ok) {
+      updateUser({ ...session, ...res.data })
     }
   }
-
-  return <ProfileForm onSubmit={handleUpdate} />
 }
 ```
-
-## Best Practices
-
-### Backend
-
-1. **Always check authentication** - Use `ctx.session.authenticated` or `ctx.isAuthenticated()`
-2. **Use auth in routes** - Configure `auth` in route definition (see miolo-routing skill)
-3. **Log with user context** - Include user ID in logs for debugging
-4. **Include user_id in queries** - Enforce data ownership in database queries
-5. **Handle unauthenticated gracefully** - Return appropriate error messages
-
-### Client
-
-1. **Use SessionProvider** - Wrap useMioloContext for extended functionality
-2. **Check authenticated state** - Always verify before rendering protected content
-3. **Handle login errors** - Display meaningful error messages to users
-4. **Update context on changes** - Use `updateUser()` after profile updates
-5. **Centralize auth logic** - Use contexts, don't duplicate auth checks
-
-## Related Skills
-
-- **miolo-auth** - Authentication strategies and configuration
-- **miolo-routing** - Route protection and auth configuration
-- **miolo-permissions** - Permission system using `permiss` object
-- **miolo-fetcher** - Authenticated API requests (future skill)
-- **miolo-ssr** - Server-side rendering with session (future skill)
-
-## Examples from miolo-sample
-
-See actual implementations:
-- `src/server/routes/users/user.mjs` - Backend session usage
-- `src/cli/context/session/SessionProvider.jsx` - SessionProvider wrapper
-- `src/cli/context/session/useSessionContext.mjs` - Session hook
-- `src/cli/pages/Index.jsx` - Auth-based routing

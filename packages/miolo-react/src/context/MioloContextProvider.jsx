@@ -35,6 +35,7 @@ const MioloContextProvider = ({ context, children }) => {
     }
     fetcher.set_on_unauthorized(() => {
       clearSsrCache()
+      mioloObj.socket?.disconnect?.()
       setInnerContext((current) => {
         if (!current.authenticated && current.user === undefined) {
           return current
@@ -76,6 +77,9 @@ const MioloContextProvider = ({ context, children }) => {
               }
             }
           })
+          if (mioloObj.socket && !mioloObj.socket.connected) {
+            mioloObj.socket.connect()
+          }
         }
 
         return resp?.data
@@ -99,6 +103,7 @@ const MioloContextProvider = ({ context, children }) => {
     const _resp = await fetcher.post(url)
     // resp.redirected= true
 
+    mioloObj.socket?.disconnect?.()
     await clearSsrCache()
 
     setInnerContext((current) => {

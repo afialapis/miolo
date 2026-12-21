@@ -40,6 +40,7 @@ function parseArgs(argv) {
     else if (arg.startsWith("--table=")) opts.table = arg.slice(8)
     else if (arg.startsWith("--id-col=")) opts.idCol = arg.slice(9)
     else if (arg.startsWith("--pwd-col=")) opts.pwdCol = arg.slice(10)
+    else throw new Error(`Unknown argument: ${arg} (use --help for usage)`)
   }
 
   for (const [label, val] of [
@@ -149,14 +150,16 @@ async function main() {
         `${opts.dryRun ? "[DRY-RUN] Would wrap" : "Wrapping"} ${stats.rawLegacy.length} raw legacy hash(es) into scrypt-sha512...`
       )
 
-      const updateSql = `UPDATE "${opts.table}" SET "${opts.pwdCol}" = $1 WHERE "${opts.idCol}" = $2`
+      // Compare-and-swap on old hash so concurrent logins/resets are never overwritten
+      const updateSql = `UPDATE "${opts.table}" SET "${opts.pwdCol}" = $1 WHERE "${opts.idCol}" = $2 AND "${opts.pwdCol}" = $3`
       let updated = 0
 
       for (const row of stats.rawLegacy) {
         const id = row[opts.idCol]
-        const wrapped = await wrapLegacyHash(row[opts.pwdCol])
+        const prevHash = row[opts.pwdCol]
+        const wrapped = await wrapLegacyHash(prevHash)
         if (!opts.dryRun) {
-          await conn.execute(updateSql, [wrapped, id])
+          await conn.execute(updateSql, [wrapped, id, prevHash])
         }
         updated += 1
       }
@@ -186,11 +189,13 @@ async function main() {
         `${opts.dryRun ? "[DRY-RUN] Would invalidate" : "Invalidating"} password for ${targets.length} unmigrated account(s)...`
       )
 
-      const updateSql = `UPDATE "${opts.table}" SET "${opts.pwdCol}" = NULL WHERE "${opts.idCol}" = $1`
+      // Compare-and-swap on old hash so accounts migrated concurrently are not wiped
+      const updateSql = `UPDATE "${opts.table}" SET "${opts.pwdCol}" = NULL WHERE "${opts.idCol}" = $1 AND "${opts.pwdCol}" = $2`
       for (const row of targets) {
         const id = row[opts.idCol]
+        const prevHash = row[opts.pwdCol]
         if (!opts.dryRun) {
-          await conn.execute(updateSql, [id])
+          await conn.execute(updateSql, [id, prevHash])
         }
       }
 

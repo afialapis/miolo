@@ -17,16 +17,33 @@ export function normalize_ip(raw) {
 export function get_client_ip(ctx) {
   if (ctx?.app?.proxy === true) {
     if (Array.isArray(ctx.ips) && ctx.ips.length > 0) {
-      for (const candidate of ctx.ips) {
-        const normalized = normalize_ip(candidate)
-        if (normalized) {
-          return normalized
+      // When app.maxIpsCount > 0, Koa already sliced ctx.ips to the rightmost trusted hops,
+      // so ctx.ips[0] is the real client IP appended by the outermost trusted proxy.
+      // When app.maxIpsCount is 0/unset, reading from the right avoids client-supplied
+      // leftmost X-Forwarded-For spoofing.
+      const maxHops = Number.isInteger(ctx.app.maxIpsCount) ? ctx.app.maxIpsCount : 0
+      if (maxHops > 0) {
+        for (const candidate of ctx.ips) {
+          const normalized = normalize_ip(candidate)
+          if (normalized) {
+            return normalized
+          }
+        }
+      } else {
+        for (let i = ctx.ips.length - 1; i >= 0; i--) {
+          const normalized = normalize_ip(ctx.ips[i])
+          if (normalized) {
+            return normalized
+          }
         }
       }
     }
-    const xRealIp = normalize_ip(ctx.headers?.["x-real-ip"])
-    if (xRealIp) {
-      return xRealIp
+
+    if (ctx.app.trustXRealIp === true) {
+      const xRealIp = normalize_ip(ctx.headers?.["x-real-ip"])
+      if (xRealIp) {
+        return xRealIp
+      }
     }
   }
 

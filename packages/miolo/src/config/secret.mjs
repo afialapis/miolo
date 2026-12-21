@@ -1,11 +1,12 @@
 import crypto from "node:crypto"
 
 const MIN_SECRET_LENGTH = 32
+const MIN_UNIQUE_CHARS = 8
 
 const UNSAFE_SECRETS = new Set([
   "00000000-0000-0000-0000-000000000000",
-  "SUPER_SECRET_KEY_KERE",
-  "SUPER_SALTY_YES?",
+  "super_secret_key_kere",
+  "super_salty_yes?",
   "*secret*",
   "miolo_unsafe_secret",
   "secret",
@@ -20,7 +21,13 @@ export function is_unsafe_session_secret(secret) {
   if (trimmed.length < MIN_SECRET_LENGTH) {
     return true
   }
-  return UNSAFE_SECRETS.has(trimmed)
+  if (UNSAFE_SECRETS.has(trimmed.toLowerCase())) {
+    return true
+  }
+  if (new Set(trimmed).size < MIN_UNIQUE_CHARS) {
+    return true
+  }
+  return false
 }
 
 export function resolve_session_secret(secret, logger = undefined, label = "session") {
@@ -29,7 +36,7 @@ export function resolve_session_secret(secret, logger = undefined, label = "sess
 
   if (unsafe) {
     const msg =
-      `[${label}] Unsafe or missing session.secret (must be at least ${MIN_SECRET_LENGTH} characters and not a default placeholder). ` +
+      `[${label}] Unsafe or missing session.secret (must be at least ${MIN_SECRET_LENGTH} characters with sufficient entropy and not a default placeholder). ` +
       `Configure MIOLO_SESSION_SECRET with a strong random value.`
 
     if (isProd) {
@@ -38,9 +45,6 @@ export function resolve_session_secret(secret, logger = undefined, label = "sess
     }
 
     logger?.warn?.(`${msg} Using an ephemeral random secret for non-production.`)
-    if (typeof secret === "string" && secret.trim().length > 0) {
-      return secret
-    }
     return crypto.randomBytes(32).toString("hex")
   }
 

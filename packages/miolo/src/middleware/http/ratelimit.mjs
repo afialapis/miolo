@@ -7,6 +7,15 @@ import { get_client_ip, normalize_ip } from "./ip.mjs"
 const DEFAULT_AUTH_RATELIMIT_MAX = 20
 const DEFAULT_AUTH_RATELIMIT_DURATION = 15 * 60 * 1000
 const DEFAULT_MAX_AUTH_TRACKED_IPS = 10000
+const DEFAULT_MAX_RATELIMIT_TRACKED_IPS = 50000
+
+function _normalize_route_path(rawPath) {
+  if (typeof rawPath !== "string" || rawPath.length === 0) {
+    return "/"
+  }
+  const trimmed = rawPath.replace(/\/+$/, "").toLowerCase()
+  return trimmed.length > 0 ? trimmed : "/"
+}
 
 function _build_ip_set(list) {
   const set = new Set()
@@ -20,6 +29,34 @@ function _build_ip_set(list) {
     }
   }
   return set
+}
+
+class BoundedRateLimitMap extends Map {
+  constructor(maxSize) {
+    super()
+    this.maxSize = maxSize
+  }
+
+  pruneExpired(nowSec = Date.now() / 1000) {
+    for (const [key, entry] of this) {
+      if (entry && typeof entry.reset === "number" && entry.reset <= nowSec) {
+        super.delete(key)
+      }
+    }
+  }
+
+  set(key, value) {
+    if (!this.has(key) && this.size >= this.maxSize) {
+      this.pruneExpired()
+      if (this.size >= this.maxSize) {
+        const oldest = this.keys().next().value
+        if (oldest !== undefined) {
+          super.delete(oldest)
+        }
+      }
+    }
+    return super.set(key, value)
+  }
 }
 
 function init_rate_limit_middleware(app, config, authPaths = []) {
@@ -49,7 +86,20 @@ function init_rate_limit_middleware(app, config, authPaths = []) {
     return doit
   }
 
-  const rateLimitDB = new Map()
+  const maxTrackedGeneral =
+    Number.isInteger(config?.maxTrackedIps) && config.maxTrackedIps > 0
+      ? config.maxTrackedIps
+      : DEFAULT_MAX_RATELIMIT_TRACKED_IPS
+  const duration = config?.duration || 60 * 1000
+
+  const rateLimitDB = new BoundedRateLimitMap(maxTrackedGeneral)
+  const sweepTimer = setInterval(
+    () => {
+      rateLimitDB.pruneExpired()
+    },
+    Math.max(duration, 60 * 1000)
+  )
+  sweepTimer.unref?.()
 
   const rateLimitConfig = {
     driver: "memory",
@@ -64,7 +114,7 @@ function init_rate_limit_middleware(app, config, authPaths = []) {
     disableHeader: false,
 
     max: config?.max || 1000,
-    duration: config?.duration || 60 * 1000,
+    duration,
     errorMessage: config?.errorMessage || "Rate Limit reached",
 
     whitelist: config?.whitelist || _def_whitelist,
@@ -76,10 +126,14 @@ function init_rate_limit_middleware(app, config, authPaths = []) {
   // Stricter rate limit on authentication endpoints (brute-force protection)
   const authCfg = config?.auth
   if (authCfg !== false) {
+    const rawProtectedPaths = [
+      ...(Array.isArray(authPaths) ? authPaths : []),
+      ...(Array.isArray(authCfg?.paths) ? authCfg.paths : [])
+    ]
     const protectedPaths = new Set(
-      (Array.isArray(authCfg?.paths) ? authCfg.paths : authPaths).filter(
-        (p) => typeof p === "string" && p.length > 0
-      )
+      rawProtectedPaths
+        .filter((p) => typeof p === "string" && p.length > 0)
+        .map(_normalize_route_path)
     )
 
     if (protectedPaths.size > 0) {
@@ -98,7 +152,11 @@ function init_rate_limit_middleware(app, config, authPaths = []) {
       const whitelistFn = config?.whitelist || _def_whitelist
 
       app.use(async (ctx, next) => {
-        if (ctx.method === "POST" && protectedPaths.has(ctx.path) && !whitelistFn(ctx)) {
+        if (
+          ctx.method === "POST" &&
+          protectedPaths.has(_normalize_route_path(ctx.path)) &&
+          !(await whitelistFn(ctx))
+        ) {
           const ip = get_client_ip(ctx)
           const now = Date.now()
           const entry = authAttempts.get(ip)

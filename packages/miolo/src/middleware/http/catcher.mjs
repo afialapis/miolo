@@ -4,11 +4,21 @@
  */
 
 import util from "node:util"
-// import http from 'http'
 import { message } from "statuses"
+import { sanitize_log_str } from "../../engines/logger/redact.mjs"
 import { get_client_ip } from "./ip.mjs"
 
 const _ONLY_WARN = [401, 403]
+
+const _PRESERVED_SECURITY_HEADERS = new Set([
+  "x-content-type-options",
+  "x-frame-options",
+  "strict-transport-security",
+  "referrer-policy",
+  "permissions-policy",
+  "x-dns-prefetch-control",
+  "content-security-policy"
+])
 
 function init_catcher_middleware(app) {
   const logger = app.context.miolo.logger
@@ -42,12 +52,14 @@ function init_catcher_middleware(app) {
     // default to 500
     if (typeof statusCode !== "number" || !message[statusCode]) statusCode = 500
 
-    // Log the error depending on the status
+    // Log the error depending on the status (use path without query string to avoid leaking tokens)
     const ip = get_client_ip(this)
-    if (_ONLY_WARN.indexOf(statusCode) >= 0 || err.message.indexOf("Premature close") >= 0) {
-      logger.warn(`[${ip}] ${this.method} ${this.url} - ${statusCode}: ${err.message}`)
+    const safePath = sanitize_log_str(this.path || "/", 500)
+    const safeMsg = sanitize_log_str(err.message || "", 500)
+    if (_ONLY_WARN.indexOf(statusCode) >= 0 || safeMsg.indexOf("Premature close") >= 0) {
+      logger.warn(`[${ip}] ${this.method} ${safePath} - ${statusCode}: ${safeMsg}`)
     } else {
-      logger.error(`[${ip}] ${this.method} ${this.url} - ${statusCode}: ${err.message}`)
+      logger.error(`[${ip}] ${this.method} ${safePath} - ${statusCode}: ${safeMsg}`)
     }
 
     // nothing we can do here other
@@ -59,14 +71,20 @@ function init_catcher_middleware(app) {
 
     const { res } = this
 
-    // first unset all headers
-    /* istanbul ignore else */
+    // Unset non-security headers while preserving baseline security headers
     if (typeof res.getHeaderNames === "function") {
       res.getHeaderNames().forEach((name) => {
-        res.removeHeader(name)
+        if (!_PRESERVED_SECURITY_HEADERS.has(name.toLowerCase())) {
+          res.removeHeader(name)
+        }
       })
     } else {
       res._headers = {} // Node < 7.7
+    }
+
+    // Ensure nosniff is always set on error responses
+    if (!res.getHeader?.("x-content-type-options")) {
+      this.set("X-Content-Type-Options", "nosniff")
     }
 
     // then set those specified
@@ -81,72 +99,6 @@ function init_catcher_middleware(app) {
     this.status = err.status = statusCode
     this.length = Buffer.byteLength(msg)
     res.end(msg)
-
-    /*
-    if (!err) return
-
-    // wrap non-error object
-    const isNativeError = (Object.prototype.toString.call(err) === '[object Error]') || (err instanceof Error)
-    if (!isNativeError) {
-      let errMsg = err;
-      if (typeof err === 'object') {
-        try {
-          errMsg = JSON.stringify(err);
-        } catch (_) {}
-      }
-      const newError = new Error('non-error thrown: ' + errMsg);
-      // err maybe an object, try to copy the name, message and stack to the new error instance
-      if (err) {
-        if (err.name) newError.name = err.name;
-        if (err.message) newError.message = err.message;
-        if (err.stack) newError.stack = err.stack;
-        if (err.status) newError.status = err.status;
-        if (err.headers) newError.headers = err.headers;
-      }
-      err = newError;
-    }
-    
-    const headerSent = this.headerSent || !this.writable;
-    if (headerSent) err.headerSent = true;
-    
-    // delegate
-    this.app.emit('error', err, this);    
-
-    // ENOENT support
-    if (err.code === 'ENOENT') err.status = 404;
-
-    // Get HTML status code
-    let status = err.status || 400
-    const type = this.accepts(['text', 'json', 'html'])
-    if (!type) {
-      status = 406
-      err.message = 'Unsupported type'
-    } else if (typeof err.status !== 'number' || !http.STATUS_CODES[err.status]) {
-      err.status = 500
-    }
-    this.status = status
-  
-
-    // Log the error depending on the status
-    const ip = this.headers["x-real-ip"] || this.headers["x-orig-ip"] || this.ip || '127.0.0.1'
-    if (_ONLY_WARN.indexOf(status)>=0) {
-      logger.warn(`[${ip}] ${this.method} ${this.url} - ${status}: ${err.message}`)
-    } else {
-      logger.error(err)
-    }
-
-    // Nothing we can do here other than delegate to the app-level handler and log.
-    if (err.headerSent ) {
-      logger.warn('headers were already sent, returning early')
-      return
-    }
-
-    // Prepare response a bit
-    this.type = 'json'
-    this.body = JSON.stringify(this.body || '', null, 2)
-    this.length = Buffer.byteLength(this.body)
-    this.res.end(this.body)
-    */
   }
 
   app.context.onerror = catcher_middleware

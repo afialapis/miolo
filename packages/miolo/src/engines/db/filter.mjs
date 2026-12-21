@@ -103,26 +103,52 @@ export function miolo_db_make_filter(filter, modifiers = {}, options = {}) {
         filter_name = `COALESCE(${alias}, ${def_value})`
       }
 
-      const value = raw_value === "true" ? true : raw_value === "false" ? false : raw_value
-
       let qfilter = ""
 
-      if (typeof value === "boolean") {
-        qfilter = `IS ${value === true ? "TRUE" : "FALSE"}`
-      } else if (Array.isArray(value)) {
-        if (value.length === 0) {
-          qfilter = "IS NULL AND 1 = 0"
+      if (mod.contains === true) {
+        if (typeof raw_value === "object") {
+          throw new Error(
+            `[miolo_db_make_filter] Non-scalar value not allowed for contains filter on ${field_name}`
+          )
+        }
+        qfilter = `ILIKE $${values.length + 1} ESCAPE '\\'`
+        values.push(`%${miolo_escape_ilike(raw_value)}%`)
+      } else if (Array.isArray(raw_value)) {
+        const op = mod.op ? _validate_op(mod.op) : "="
+        if (op === "=") {
+          if (raw_value.length === 0) {
+            qfilter = "IS NULL AND 1 = 0"
+          } else {
+            qfilter = `IN ($${values.length + 1}:csv)`
+            values.push(raw_value)
+          }
+        } else if (op === "!=" || op === "<>") {
+          if (raw_value.length === 0) {
+            qfilter = `IS NOT DISTINCT FROM ${filter_name}`
+          } else {
+            qfilter = `NOT IN ($${values.length + 1}:csv)`
+            values.push(raw_value)
+          }
         } else {
-          qfilter = `IN ($${values.length + 1}:csv)`
+          throw new Error(
+            `[miolo_db_make_filter] Array value is not supported with operator ${JSON.stringify(op)} on ${field_name}`
+          )
+        }
+      } else {
+        const value =
+          !mod.op && raw_value === "true"
+            ? true
+            : !mod.op && raw_value === "false"
+              ? false
+              : raw_value
+
+        if (typeof value === "boolean") {
+          qfilter = `IS ${value === true ? "TRUE" : "FALSE"}`
+        } else {
+          const op = mod.op ? _validate_op(mod.op) : "="
+          qfilter = `${op} $${values.length + 1}`
           values.push(value)
         }
-      } else if (mod.contains === true) {
-        qfilter = `ILIKE $${values.length + 1} ESCAPE '\\'`
-        values.push(`%${miolo_escape_ilike(value)}%`)
-      } else {
-        const op = mod.op ? _validate_op(mod.op) : "="
-        qfilter = `${op} $${values.length + 1}`
-        values.push(value)
       }
 
       where += `${prefix}${filter_name} ${qfilter}`

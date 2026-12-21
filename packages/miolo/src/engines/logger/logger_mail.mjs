@@ -4,6 +4,7 @@ import util from "node:util"
 import { uncolor } from "tinguir"
 import winston from "winston"
 import buildErrorEmailBody from "./buildErrorEmailBody.mjs"
+import { sanitize_log_str } from "./redact.mjs"
 
 function init_logger_to_mail(config, emailer) {
   const MailerLogger = function (options) {
@@ -29,19 +30,24 @@ function init_logger_to_mail(config, emailer) {
   MailerLogger.prototype.name = "MailerLogger"
 
   MailerLogger.prototype.log = function (info, callback) {
-    let title = ""
-    try {
-      try {
-        title = info.message.split("\n")[0]
-      } catch (_) {
-        title = info.message.toString()
-      }
-      title = uncolor(title)
-    } catch (err) {
-      title = `Could not create a title for the error (${err.toString()})`
+    const rawMsg = typeof info?.message === "string" ? info.message : String(info?.message ?? "")
+
+    // Avoid infinite error-to-email feedback loops when SMTP itself fails
+    if (uncolor(rawMsg).includes("[emailer]")) {
+      this.emit("logged")
+      callback(null, true)
+      return
     }
 
-    let body = info?.message || ""
+    let title = ""
+    try {
+      const firstLine = rawMsg.split(/\r?\n/)[0]
+      title = sanitize_log_str(uncolor(firstLine), 160)
+    } catch (err) {
+      title = `Could not create a title for the error (${sanitize_log_str(err?.toString?.(), 80)})`
+    }
+
+    let body = rawMsg
     try {
       body = uncolor(body)
     } catch (_) {}
@@ -49,7 +55,11 @@ function init_logger_to_mail(config, emailer) {
     const html = buildErrorEmailBody(info)
 
     try {
-      const subject = `${config?.name} [${info.level.toUpperCase()}] ${title}`
+      const prefix = sanitize_log_str(config?.name || "", 40)
+      const subject = sanitize_log_str(
+        `${prefix} [${String(info?.level || "error").toUpperCase()}] ${title}`,
+        200
+      )
 
       const mail = {
         from: this.from,
@@ -63,7 +73,6 @@ function init_logger_to_mail(config, emailer) {
       this.emit("logged")
       callback(null, true)
     } catch (_) {
-      // TODO - How to exxpose info from here
       this.emit("logged")
       callback(null, true)
     }

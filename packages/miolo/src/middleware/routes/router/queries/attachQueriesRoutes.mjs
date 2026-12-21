@@ -55,9 +55,14 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
           return
         }
 
+        const isProd = process.env.NODE_ENV === "production"
+
         try {
           try {
-            if (methodUpper === "GET" && !ctx.request?.body) {
+            if (
+              (methodUpper === "GET" || methodUpper === "HEAD" || methodUpper === "DELETE") &&
+              !ctx.request?.body
+            ) {
               if (ctx.request.url.indexOf("?") > 0) {
                 const fields = query_string_to_json(ctx.request.url)
                 if (fields) {
@@ -67,7 +72,7 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
             }
           } catch (error) {
             ctx.miolo.logger.error(
-              `[router] Error while trying to qet query params for ${ctx.request.url}: ${error?.message || "?"}`
+              `[router] Error while trying to get query params for ${ctx.path}: ${error?.message || "?"}`
             )
           }
 
@@ -124,20 +129,27 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
               ctx.miolo.logger.error(
                 `[router] Expecting input schema at ${url} but something else was found (${typeof inputSchema})`
               )
+              ctx.status = 500
               ctx.body = {
                 ok: false,
-                error: "Invalid input schema"
+                error: isProd ? "Internal Server Error" : "Invalid input schema"
               }
               return
             }
 
             try {
-              const v = inputSchema.validate(ctx.request.body)
+              // Avoid Joi object schema bypass when GET (no '?') or DELETE leaves body undefined
+              const inputToValidate =
+                ctx.request.body === undefined && inputSchema.type === "object"
+                  ? {}
+                  : ctx.request.body
+              const v = inputSchema.validate(inputToValidate)
 
               if (v?.error) {
                 ctx.miolo.logger.warn(
                   `[router] Input schema invalidated data for ${url}: ${v.error}\n${v.error.annotate(true)}`
                 )
+                ctx.status = 400
                 ctx.body = {
                   ok: false,
                   error: v.error.toString()
@@ -166,17 +178,24 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
                   ctx.request.body = v.value
                 } else {
                   ctx.miolo.logger.warn(
-                    `[router] Input schema returned unknown result for ${url}: ${JSON.stringify(v)}. Let's ignore it.`
+                    `[router] Input schema rejected missing/empty input for ${url}`
                   )
+                  ctx.status = 400
+                  ctx.body = {
+                    ok: false,
+                    error: "Invalid input"
+                  }
+                  return
                 }
               }
             } catch (error) {
               ctx.miolo.logger.error(
                 `[router] Error validating input schema at ${url}: ${error?.message || error}`
               )
+              ctx.status = 400
               ctx.body = {
                 ok: false,
-                error: error?.message || error
+                error: isProd ? "Invalid input" : error?.message || String(error)
               }
               return
             }
@@ -217,9 +236,10 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
               ctx.miolo.logger.error(
                 `[router] Expecting output schema at ${url} but something else was found (${typeof outputSchema})`
               )
+              ctx.status = 500
               ctx.body = {
                 ok: false,
-                error: "Invalid output schema"
+                error: isProd ? "Internal Server Error" : "Invalid output schema"
               }
               return
             }
@@ -231,9 +251,10 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
             } catch (uerror) {
               const error = `Unexpected error validating output data for ${url}: ${uerror?.message || uerror}`
               ctx.miolo.logger.warn(`[router] ${error}`)
+              ctx.status = 500
               ctx.body = {
                 ok: false,
-                error: error
+                error: isProd ? "Internal Server Error" : error
               }
               return
             }
@@ -243,9 +264,10 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
               ctx.miolo.logger.warn(
                 `[router] Output schema invalidated data for ${url}: ${v.error}\n${v.error.annotate(true)}`
               )
+              ctx.status = 500
               ctx.body = {
                 ok: false,
-                error: v.error.toString()
+                error: isProd ? "Internal Server Error" : v.error.toString()
               }
               return
             }
@@ -276,11 +298,12 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
 
               if (!isOnlyNull) {
                 const cbName = route.callback?.name || url
-                const error = `Output schema returned unknown result for ${cbName}: ${JSON.stringify(v)}`
-                ctx.miolo.logger.silly(`[router][${cbName}] ${error}`)
+                const error = `Output schema returned unknown result for ${cbName}`
+                ctx.miolo.logger.warn(`[router][${cbName}] ${error}`)
+                ctx.status = 500
                 ctx.body = {
                   ok: false,
-                  error: error
+                  error: isProd ? "Internal Server Error" : error
                 }
                 return
               }
@@ -295,7 +318,6 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
           )
           ctx.miolo.logger.error(error)
           ctx.status = 500
-          const isProd = process.env.NODE_ENV === "production"
           ctx.body = {
             ok: false,
             error:

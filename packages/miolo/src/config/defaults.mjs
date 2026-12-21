@@ -88,9 +88,13 @@ export default function make_config_defaults() {
 
       // proxy can be:
       //   - false
-      //   - true      enable koa-proxies and use default options
-      //   - {options} enable koa-proxies and use the custom options
+      //   - true             trust reverse proxy headers (X-Forwarded-For / X-Forwarded-Proto)
+      //   - { path, target } enable outbound koa-proxies (mounted after security & auth layers)
       proxy: process.env.MIOLO_HTTP_PROXY === "true",
+      // Number of trusted reverse-proxy hops when proxy === true (default: 1, e.g. NGINX -> miolo)
+      maxIpsCount: parseInt(process.env.MIOLO_HTTP_PROXY_HOPS || 1, 10),
+      // Set true only if your reverse proxy always overwrites X-Real-IP and omits X-Forwarded-For
+      trustXRealIp: process.env.MIOLO_HTTP_TRUST_X_REAL_IP === "true",
 
       ratelimit: {
         max: parseInt(process.env.MIOLO_RATELIMIT_MAX || 1000, 10),
@@ -104,6 +108,8 @@ export default function make_config_defaults() {
         auth: {
           max: parseInt(process.env.MIOLO_RATELIMIT_AUTH_MAX || 20, 10),
           duration: parseInt(process.env.MIOLO_RATELIMIT_AUTH_DURATION || 15 * 60 * 1000, 10)
+          // Extra POST paths to protect in addition to passport local_url_login (e.g. ["/api/user/forgot"])
+          // paths: []
         }
       },
 
@@ -151,10 +157,11 @@ export default function make_config_defaults() {
         renew: process.env?.MIOLO_SESSION_RENEW === "true",
 
         /** (boolean) secure cookie*/
-        /** You may want to set it as true in your Production environement,
-         *  while false at DEV time.
-         */
-        secure: process.env?.MIOLO_SESSION_SECURE === "true",
+        /** Defaults to true in production when MIOLO_SESSION_SECURE is unset, false in dev. */
+        secure:
+          process.env?.MIOLO_SESSION_SECURE !== undefined
+            ? process.env.MIOLO_SESSION_SECURE === "true"
+            : process.env.NODE_ENV === "production",
 
         /** (string) session cookie sameSite options (default null, don't set it) */
         /** NOTE: Google Auth requires 'lax'  */
@@ -387,16 +394,14 @@ export default function make_config_defaults() {
         //          If value is not set or is false then nothing is logged
         logger: false,
         // debug – if set to true, then logs SMTP traffic, otherwise logs only transaction events
-        debug: false
+        debug: false,
         //
         // Security options
         //
-        // disableFileAccess – if true, then does not allow to use files as content.
-        //                     Use it when you want to use JSON data from untrusted source as the email.
-        //                    If an attachment or message node tries to fetch something from a file the sending returns an error
-        ////disableFileAccess: ,
-        // disableUrlAccess – if true, then does not allow to use Urls as content
-        // ** disableUrlAccess: ,
+        // disableFileAccess – prevent Nodemailer from reading arbitrary local files via attachments/content
+        disableFileAccess: true,
+        // disableUrlAccess – prevent Nodemailer from fetching arbitrary remote URLs (SSRF protection)
+        disableUrlAccess: true
 
         //
         // Pooling options
@@ -421,7 +426,8 @@ export default function make_config_defaults() {
       //  paths: [],
       //},
       //guest: {
-      //  make_guest_token: undefined // (session) => ''
+      //  make_guest_token: undefined,   // (session) => ''
+      //  verify_guest_token: undefined  // required when make_guest_token is set: (token, session) => boolean
       //},
       //passport: {
       //  get_user_id:  (user, done, ctx) => done(null, user.id), // default

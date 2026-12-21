@@ -34,7 +34,7 @@ const init_logger = (config, emailer, prefix = "miolo") => {
 
   const _INDENT_SIZE = 4
   let _INDENT = 0
-  const _SECTIONS = {}
+  const _SECTIONS = new Map()
 
   const myFormat = (info) => {
     const lc = LEVEL_COLORS[info.level]
@@ -253,24 +253,24 @@ const init_logger = (config, emailer, prefix = "miolo") => {
     const _indented_func = (text, opts) => {
       try {
         if (opts?.section) {
-          if (!(opts.section in _SECTIONS)) {
+          if (!_SECTIONS.has(opts.section)) {
             // Section starts
-            _SECTIONS[opts.section] = {
-              indentIncr: parseInt(opts?.indent || _INDENT_SIZE, 10),
+            const indentIncr = parseInt(opts?.indent || _INDENT_SIZE, 10)
+            _SECTIONS.set(opts.section, {
+              indentIncr,
               timeStart: Date.now()
-            }
-            const nIndent = Math.max(_INDENT + _SECTIONS[opts.section].indentIncr, 0)
+            })
+            const nIndent = Math.max(_INDENT + indentIncr, 0)
             f(text, opts)
             _INDENT = nIndent
           } else {
             // Section ends
-            const elapsed = parseFloat(
-              (Date.now() - _SECTIONS[opts.section].timeStart) / 1000.0
-            ).toFixed(2)
+            const sec = _SECTIONS.get(opts.section)
+            const elapsed = parseFloat((Date.now() - sec.timeStart) / 1000.0).toFixed(2)
             text = `${text} (time: ${elapsed})`
-            _INDENT -= _SECTIONS[opts.section].indentIncr
+            _INDENT = Math.max(_INDENT - sec.indentIncr, 0)
             f(text, opts)
-            delete _SECTIONS[opts.section]
+            _SECTIONS.delete(opts.section)
           }
         } else {
           f(text, opts)

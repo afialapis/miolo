@@ -93,6 +93,7 @@ const templatePackageJson = JSON.parse(fs.readFileSync(templatePackageJsonPath, 
 const replacements = {
   "file:../miolo": version,
   "file:../miolo-cli": version,
+  "file:../miolo-model": version,
   "file:../miolo-react": version
 }
 

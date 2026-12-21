@@ -3,8 +3,23 @@ import { Server } from "socket.io"
 const SSR_KEY_RE = /^[a-zA-Z0-9_.:-]{1,128}$/
 const DEFAULT_MAX_SSR_ROOMS = 100
 const DEFAULT_MAX_VERSION_KEYS = 100
+const DEFAULT_SOCKET_EVENT_MAX = 60
+const DEFAULT_SOCKET_EVENT_WINDOW_MS = 10 * 1000
 
 const _is_valid_ssr_key = (key) => typeof key === "string" && SSR_KEY_RE.test(key)
+
+const _get_expected_protocol = (req, app) => {
+  if (app?.proxy === true) {
+    const forwardedProto = (req?.headers?.["x-forwarded-proto"] || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase()
+    if (forwardedProto === "https" || forwardedProto === "http") {
+      return `${forwardedProto}:`
+    }
+  }
+  return req?.socket?.encrypted ? "https:" : "http:"
+}
 
 const _is_origin_allowed = (req, app, allowedOrigins) => {
   const origin = req?.headers?.origin
@@ -38,7 +53,29 @@ const _is_origin_allowed = (req, app, allowedOrigins) => {
     return false
   }
 
-  return parsedOrigin.host.toLowerCase() === rawHost.toLowerCase()
+  const expectedProto = _get_expected_protocol(req, app)
+  return (
+    parsedOrigin.host.toLowerCase() === rawHost.toLowerCase() &&
+    parsedOrigin.protocol.toLowerCase() === expectedProto
+  )
+}
+
+const _create_socket_rate_limiter = (maxEvents, windowMs) => {
+  let count = 0
+  let resetAt = Date.now() + windowMs
+  return () => {
+    const now = Date.now()
+    if (now >= resetAt) {
+      count = 1
+      resetAt = now + windowMs
+      return true
+    }
+    if (count >= maxEvents) {
+      return false
+    }
+    count += 1
+    return true
+  }
 }
 
 function init_socket(app, config) {
@@ -65,15 +102,40 @@ function init_socket(app, config) {
 
   const io = new Server(app.http.server, serverOptions)
 
+  io.disconnectSession = (sessionKey) => {
+    if (!sessionKey) return
+    try {
+      io.in(`sess:${sessionKey}`).disconnectSockets(true)
+    } catch (err) {
+      logger.warn(`[socket] Error disconnecting session sockets: ${err?.message || err}`)
+    }
+  }
+
   io.use(async (socket, next) => {
     const { store, options } = app.context.miolo.session || {}
     const hasSessionStore = Boolean(store && options)
     const requireAuth = config?.requireAuth ?? hasSessionStore
 
+    if (
+      !hasSessionStore &&
+      config?.requireAuth === undefined &&
+      process.env.NODE_ENV === "production"
+    ) {
+      logger.warn(
+        "[socket] Socket.IO is enabled without a passport session store; connections are unauthenticated unless requireAuth / custom auth is configured."
+      )
+    }
+
     if (hasSessionStore) {
       try {
-        // Create a fake Koa context to parse and verify signed session cookies
-        const ctx = app.createContext(socket.request, socket.request.res || { headersSent: false })
+        // Provide no-op header methods so cookies.get({ signed: true }) never throws on WebSocket upgrades
+        // when trying to expire an invalid/rotated .sig cookie.
+        const stubRes = socket.request.res || {
+          headersSent: false,
+          getHeader: () => undefined,
+          setHeader: () => {}
+        }
+        const ctx = app.createContext(socket.request, stubRes)
 
         const cookieOpts = {
           ...options,
@@ -89,7 +151,11 @@ function init_socket(app, config) {
             const userId = session.user?.id
             socket.mioloAuthenticated = true
             socket.mioloSession = session
+            socket.mioloSessionKey = sessionCookieValue
+            socket.mioloSessionExpire = session._expire
             socket.mioloUser = userId
+
+            socket.join(`sess:${sessionCookieValue}`)
 
             if (config?.userRooms === true && userId !== undefined && userId !== null) {
               socket.join(`user_${userId}`)
@@ -112,16 +178,37 @@ function init_socket(app, config) {
 
   const maxSsrRooms = config?.ssr?.maxRoomsPerSocket || DEFAULT_MAX_SSR_ROOMS
   const maxVersionKeys = config?.ssr?.maxVersionKeys || DEFAULT_MAX_VERSION_KEYS
+  const maxEvents = config?.ssr?.maxEventsPerWindow || DEFAULT_SOCKET_EVENT_MAX
+  const eventWindowMs = config?.ssr?.eventWindowMs || DEFAULT_SOCKET_EVENT_WINDOW_MS
+  const canSubscribe =
+    typeof config?.ssr?.canSubscribe === "function" ? config.ssr.canSubscribe : undefined
+
+  const _checkSocketSession = (socket) => {
+    if (typeof socket.mioloSessionExpire === "number" && socket.mioloSessionExpire < Date.now()) {
+      logger.warn(`[socket] Disconnecting socket ${socket.id} due to expired session`)
+      socket.disconnect?.(true)
+      return false
+    }
+    return true
+  }
 
   io.on("connection", (socket) => {
     logger.verbose(`[socket] Connection from ${socket?.id || "?"} `)
+    const allowEvent = _create_socket_rate_limiter(maxEvents, eventWindowMs)
 
     if (config?.ssr?.enabled === true) {
       const subscribedSsrRooms = new Set()
 
-      socket.on("ssr-subscribe", (name) => {
+      socket.on("ssr-subscribe", async (name) => {
+        if (!_checkSocketSession(socket) || !allowEvent()) {
+          return
+        }
         if (!_is_valid_ssr_key(name)) {
           logger.warn(`[socket] Invalid ssr-subscribe room name from ${socket.id}`)
+          return
+        }
+        if (canSubscribe && !(await canSubscribe(socket, name))) {
+          logger.warn(`[socket] Unauthorized ssr-subscribe to ${name} from ${socket.id}`)
           return
         }
         if (!subscribedSsrRooms.has(name) && subscribedSsrRooms.size >= maxSsrRooms) {
@@ -134,6 +221,9 @@ function init_socket(app, config) {
       })
 
       socket.on("ssr-unsubscribe", (name) => {
+        if (!_checkSocketSession(socket) || !allowEvent()) {
+          return
+        }
         if (!_is_valid_ssr_key(name)) {
           return
         }
@@ -143,6 +233,9 @@ function init_socket(app, config) {
       })
 
       socket.on("ssr-versions", async (keys) => {
+        if (!_checkSocketSession(socket) || !allowEvent()) {
+          return
+        }
         logger.verbose(`[socket] ssr-versions requested for ${socket.id}`)
         try {
           if (keys !== undefined && !Array.isArray(keys)) {
@@ -158,12 +251,35 @@ function init_socket(app, config) {
               return
             }
             validKeys = keys.filter(_is_valid_ssr_key)
+            if (canSubscribe) {
+              const allowed = []
+              for (const k of validKeys) {
+                if (await canSubscribe(socket, k)) {
+                  allowed.push(k)
+                }
+              }
+              validKeys = allowed
+            }
+          } else if (config?.ssr?.allowUnfilteredVersions === false) {
+            logger.warn(`[socket] Rejected unfiltered ssr-versions request from ${socket.id}`)
+            return
           }
 
           const ssrNamespace = config?.ssr?.namespace || "ssr"
-          const ssr_versions = Array.isArray(validKeys)
+          let ssr_versions = Array.isArray(validKeys)
             ? await app.context.miolo.cache.get_cache_versions(ssrNamespace, validKeys)
             : await app.context.miolo.cache.get_cache_versions(ssrNamespace)
+
+          if (!Array.isArray(validKeys) && canSubscribe && ssr_versions) {
+            const filtered = {}
+            for (const [k, v] of Object.entries(ssr_versions)) {
+              if (await canSubscribe(socket, k)) {
+                filtered[k] = v
+              }
+            }
+            ssr_versions = filtered
+          }
+
           socket.emit("ssr-versions", ssr_versions)
           logger.verbose(
             `[socket] ssr-versions sent for ${socket.id}: ${JSON.stringify(ssr_versions)}`
@@ -180,9 +296,29 @@ function init_socket(app, config) {
 
     for (const ns of config?.namespaces || []) {
       socket.on(ns.name, async (...args) => {
+        if (!_checkSocketSession(socket) || !allowEvent()) {
+          return
+        }
         try {
           logger.verbose(`[socket] Call namespace ${ns.name}`)
-          await ns.listener(app.context, ...args)
+          // Pass an isolated per-socket context using descriptors so Koa's delegated
+          // context.socket setter (which expects this.request) is never invoked.
+          const socketCtx = Object.create(app.context, {
+            socket: { value: socket, enumerable: true, writable: true, configurable: true },
+            mioloUser: {
+              value: socket.mioloUser,
+              enumerable: true,
+              writable: true,
+              configurable: true
+            },
+            mioloSession: {
+              value: socket.mioloSession,
+              enumerable: true,
+              writable: true,
+              configurable: true
+            }
+          })
+          await ns.listener(socketCtx, ...args)
         } catch (error) {
           logger.error(`[socket] Error calling namespace ${ns.name}: ${error.message}`)
         }
