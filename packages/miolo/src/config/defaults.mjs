@@ -50,8 +50,8 @@ export default function make_config_defaults() {
       },
 
       // cors can be:
-      //   - false
-      //   - simple    (just assign Access-Control-Allow-Origin='*' and Access-Control-Expose-Headers='SourceMap,X-SourceMap'
+      //   - false (default)
+      //   - simple    (assigns Access-Control-Allow-Origin='*')
       //   - true      enable @koa/cors
       //   - {options} enable @koa/cors and use the custom options
       //
@@ -61,6 +61,30 @@ export default function make_config_defaults() {
           : process.env.MIOLO_HTTP_CORS === "simple"
             ? "simple"
             : false,
+
+      // Security headers (set to false to disable, or pass object to customize)
+      securityHeaders: {
+        frameOptions: "DENY",
+        referrerPolicy: "strict-origin-when-cross-origin",
+        permissionsPolicy: "camera=(), microphone=(), geolocation=()",
+        hsts: "max-age=31536000; includeSubDomains",
+        csp: undefined
+      },
+
+      // CSRF protection via Fetch Metadata (Sec-Fetch-Site) and Origin check on POST/PUT/PATCH/DELETE
+      csrf: {
+        enabled: true,
+        allowedOrigins: undefined,
+        exemptPaths: []
+      },
+
+      // Body parser limits (override per app if larger payloads are required)
+      body: {
+        formLimit: process.env.MIOLO_BODY_FORM_LIMIT || "1mb",
+        jsonLimit: process.env.MIOLO_BODY_JSON_LIMIT || "1mb",
+        textLimit: process.env.MIOLO_BODY_TEXT_LIMIT || "1mb",
+        bufferLimit: process.env.MIOLO_BODY_BUFFER_LIMIT || "1mb"
+      },
 
       // proxy can be:
       //   - false
@@ -98,8 +122,8 @@ export default function make_config_defaults() {
       }
     },
     session: {
-      salt: process.env.MIOLO_SESSION_SALT || "SUPER_SALTY_YES?",
-      secret: process.env.MIOLO_SESSION_SECRET || "SUPER_SECRET_KEY_KERE",
+      salt: process.env.MIOLO_SESSION_SALT || undefined,
+      secret: process.env.MIOLO_SESSION_SECRET || undefined,
       options: {
         /** (string) cookie key (default is koa.sess) */
         key: process.env.MIOLO_SESSION_KEY || `${process.env.MIOLO_NAME || "koa"}.sess`,
@@ -245,17 +269,24 @@ export default function make_config_defaults() {
       ]
     },
     log: {
-      level: process.env.MIOLO_LOG_LEVEL || "debug",
+      level:
+        process.env.MIOLO_LOG_LEVEL || (process.env.NODE_ENV === "production" ? "info" : "debug"),
       format: {
         locale: "en-GB"
       },
       console: {
         enabled: process.env.MIOLO_LOG_CONSOLE_ENABLED === "true",
-        level: process.env.MIOLO_LOG_CONSOLE_LEVEL || process.env.MIOLO_LOG_LEVEL || "debug"
+        level:
+          process.env.MIOLO_LOG_CONSOLE_LEVEL ||
+          process.env.MIOLO_LOG_LEVEL ||
+          (process.env.NODE_ENV === "production" ? "info" : "debug")
       },
       file: {
         enabled: process.env.MIOLO_LOG_FILE_ENABLED === "true",
-        level: process.env.MIOLO_LOG_FILE_LEVEL || process.env.MIOLO_LOG_LEVEL || "debug",
+        level:
+          process.env.MIOLO_LOG_FILE_LEVEL ||
+          process.env.MIOLO_LOG_LEVEL ||
+          (process.env.NODE_ENV === "production" ? "info" : "debug"),
         filename: process.env.MIOLO_LOG_FILE_PATH || "/var/log/afialapis/%MIOLO%.log",
 
         //frequency: undefined,
@@ -291,8 +322,8 @@ export default function make_config_defaults() {
         //
         // General options
         //
-        // port – is the port to connect to (defaults to 587 is secure is false or 465 if true)
-        port: parseInt(process.env.MIOLO_MAILER_PORT || 25, 10),
+        // port – is the port to connect to (defaults to 587 when secure is false, or 465 when true)
+        port: parseInt(process.env.MIOLO_MAILER_PORT || 587, 10),
         // host – is the hostname or IP address to connect to (defaults to ‘localhost’)
         host: process.env.MIOLO_MAILER_HOST || "mail.com",
         // auth – defines authentication data
@@ -310,10 +341,10 @@ export default function make_config_defaults() {
                 pass: process.env.MIOLO_MAILER_SMTP_PASS || "****",
                 type: "login"
               },
-              secure: true
+              secure: process.env.MIOLO_MAILER_SECURE !== "false"
             }
           : {
-              secure: false
+              secure: process.env.MIOLO_MAILER_SECURE === "true"
             }),
 
         //
@@ -325,11 +356,12 @@ export default function make_config_defaults() {
         //    ** Setting secure to false does not mean that you would not use an encrypted connection. Most SMTP servers allow
         //       connection upgrade via STARTTLS command but to use this you have to connect using plaintext first
 
-        // tls – defines additional node.js TLSSocket options to be passed to the socket constructor, eg. {rejectUnauthorized: true}.
+        // tls – defines additional node.js TLSSocket options to be passed to the socket constructor.
+        // Validate TLS certificates by default to prevent SMTP MitM attacks.
         tls: {
-          // do not fail on invalid certs
-          rejectUnauthorized: false
+          rejectUnauthorized: process.env.MIOLO_MAILER_TLS_REJECT_UNAUTHORIZED !== "false"
         },
+        ...(process.env.MIOLO_MAILER_REQUIRE_TLS === "true" ? { requireTLS: true } : {}),
         // ignoreTLS – if this is true and secure is false then TLS is not used even if the server supports STARTTLS extension
         // ** ignoreTLS: false,
         // requireTLS – if this is true and secure is false then Nodemailer tries to use STARTTLS even
@@ -446,7 +478,10 @@ export default function make_config_defaults() {
             process.env?.IS_DOCKER === "true"
               ? process.env.MIOLO_REDIS_HOSTNAME_DOCKER || "redis"
               : process.env.MIOLO_REDIS_HOSTNAME || "127.0.0.1",
-          port: parseInt(process.env.MIOLO_REDIS_PORT || 6379, 10)
+          port: parseInt(process.env.MIOLO_REDIS_PORT || 6379, 10),
+          username: process.env.MIOLO_REDIS_USERNAME || process.env.REDIS_USERNAME || undefined,
+          password: process.env.MIOLO_REDIS_PASSWORD || process.env.REDIS_PASSWORD || undefined,
+          tls: process.env.MIOLO_REDIS_TLS === "true"
         },
         version: parseInt(process.env.MIOLO_CACHE_VERSION || 1, 10),
         clean: false

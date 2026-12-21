@@ -13,13 +13,17 @@ import { createHttpTerminator } from "http-terminator"
 // opt2
 const _listenAsync = (server, port, hostname) => {
   return new Promise((resolve, reject) => {
-    server.listen(port, hostname, (error) => {
-      if (error) {
-        reject(error)
-      } else {
-        resolve()
-      }
-    })
+    const onError = (error) => {
+      server.off("listening", onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off("error", onError)
+      resolve()
+    }
+    server.once("error", onError)
+    server.once("listening", onListening)
+    server.listen(port, hostname)
   })
 }
 
@@ -38,14 +42,10 @@ export function init_http_server(app, config) {
       }
 
       // Init server
-      const server =
-        config?.ssl === undefined
-          ? http.createServer(app.callback())
-          : https
-              .createServer(config.ssl, app.callback())
-              .listen(config.port, config.hostname, () => {
-                logger.info("[http][start] Server running at https://localhost:8010")
-              })
+      const isHttps = config?.ssl !== undefined
+      const server = isHttps
+        ? https.createServer(config.ssl, app.callback())
+        : http.createServer(app.callback())
 
       // Init terminator
       const httpTerminator = createHttpTerminator({
@@ -69,7 +69,10 @@ export function init_http_server(app, config) {
 
       // Finally start the server
       await _listenAsync(server, config.port, config.hostname)
-      logger.info(`[http][start] miolo is listening on ${config.hostname}:${config.port}`)
+      const proto = isHttps ? "https" : "http"
+      logger.info(
+        `[http][start] miolo is listening on ${proto}://${config.hostname}:${config.port}`
+      )
     } catch (error) {
       logger.error(`[http][start] error: ${error}`)
     }

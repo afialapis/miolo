@@ -1,4 +1,5 @@
 import { cacheiro } from "cacheiro"
+import { mask_secret_id, safe_stringify_redacted } from "../../../../engines/logger/redact.mjs"
 import { miolo_cacher_options_for_session } from "../../../context/cache/options.mjs"
 
 class SessionStore {
@@ -31,21 +32,22 @@ class SessionStore {
   async get(key, maxAge, { rolling, ctx }) {
     const cache = await this.initCache()
     const jvalue = await cache.getItem(key)
+    const maskedKey = mask_secret_id(key)
     try {
       const value = JSON.parse(jvalue)
-      this.logger.silly(`[session-store] Get session for ${key}: ${JSON.stringify(value)}`)
-      //console.log(`[session-store] Get session for ${key}: ${JSON.stringify(value)}`)
+      this.logger.silly(
+        `[session-store] Get session for ${maskedKey}: ${safe_stringify_redacted(value)}`
+      )
       return value
     } catch (_) {
-      this.logger.silly(`[session-store] No session for ${key}`)
-      //console.log(`[session-store] No session for ${key}`)
+      this.logger.silly(`[session-store] No session for ${maskedKey}`)
       return undefined
     }
   }
 
   // biome-ignore lint/correctness/noUnusedFunctionParameters: keep definition for koa-session store
   async set(key, sess, maxAge, { rolling, changed, ctx }) {
-    this.logger.silly(`[session-store] Set session for ${key}`)
+    this.logger.silly(`[session-store] Set session for ${mask_secret_id(key)}`)
     const cache = await this.initCache()
     let svalue
     try {
@@ -58,7 +60,7 @@ class SessionStore {
 
   // biome-ignore lint/correctness/noUnusedFunctionParameters: keep definition for koa-session store
   async destroy(key, { ctx }) {
-    this.logger.silly(`[session-store] Destroy session for ${key}`)
+    this.logger.silly(`[session-store] Destroy session for ${mask_secret_id(key)}`)
     const cache = await this.initCache()
     await cache.unsetItem(key)
   }

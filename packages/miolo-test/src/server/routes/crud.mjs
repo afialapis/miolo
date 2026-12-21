@@ -13,14 +13,16 @@ export default [
       }
     ]
   },
-  // for `restart` tests
+  // for `restart` and `routes` tests (unauthenticated)
   {
     prefix: "/api",
+    auth: { require: false },
     bodyField: undefined,
     routes: ["test_01"]
   },
   {
     prefix: "/rebody",
+    auth: { require: false },
     bodyField: "rebody",
     routes: [
       {

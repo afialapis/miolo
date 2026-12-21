@@ -143,7 +143,7 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
                   error: v.error.toString()
                 }
                 return
-              } else if (v?.value) {
+              } else if (v?.value !== undefined && v?.value !== null) {
                 ctx.miolo.logger.silly(
                   `[router] Input schema validated data for ${url} successfully`
                 )
@@ -250,7 +250,7 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
               return
             }
 
-            if (v?.value) {
+            if (v?.value !== undefined && v?.value !== null) {
               const diff = diffObjs(ctx.body.data, v.value)
               if (diff) {
                 ctx.miolo.logger.debug(`[router] Output schema has removed ${diff} for URL ${url}`)
@@ -263,7 +263,7 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
             }
 
             // check parsed value is ok
-            if (!v?.value) {
+            if (v?.value === undefined || v?.value === null) {
               const description = outputSchema.describe()
 
               // Check if schema was deliberately set to allow only null
@@ -295,9 +295,13 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
           )
           ctx.miolo.logger.error(error)
           ctx.status = 500
+          const isProd = process.env.NODE_ENV === "production"
           ctx.body = {
             ok: false,
-            error: error?.message || error
+            error:
+              isProd && error?.expose !== true
+                ? "Internal Server Error"
+                : error?.message || String(error)
           }
         }
       }

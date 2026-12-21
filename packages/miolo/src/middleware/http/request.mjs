@@ -2,6 +2,7 @@ import { performance } from "node:perf_hooks"
 import { cyan, cyan_light, green, magenta, red, yellow } from "tinguir"
 
 import { geoip_localize_ip } from "../../engines/geoip/index.mjs"
+import { safe_stringify_redacted } from "../../engines/logger/redact.mjs"
 import { get_client_ip } from "./ip.mjs"
 
 const DEFAULT_MAX_TRACKED_IPS = 10000
@@ -75,7 +76,7 @@ function init_request_middleware(app, config) {
           : ""
       : ""
     const sreq = `${magenta(ip)}${geo_string} ${cyan(ctx.request.method)} ${cyan(clurl)} [${cyan_light(ipCount)}/${cyan_light(ctx.requestId)}]`
-    const sbody = ctx.request.body !== undefined ? JSON.stringify(ctx.request.body) : ""
+    const sbody = safe_stringify_redacted(ctx.request.body, 1000)
 
     logger.info(`${sreq} - START`)
     logger.debug(`${sreq} - Body: ${sbody}`)
@@ -93,7 +94,7 @@ function init_request_middleware(app, config) {
       if (user?.id) {
         uid_desc = ` - uid ${user?.id}`
       } else if (user?.token) {
-        uid_desc = ` - token ${user?.token}`
+        uid_desc = ` - token [REDACTED]`
       }
     }
     const status = ctx.response.status
@@ -117,11 +118,11 @@ function init_request_middleware(app, config) {
 
     const tname = elapsed < reqConfig.lazy ? "Ok" : elapsed < reqConfig.slow ? "lazy" : "slow"
 
-    const ssession = ctx.session !== undefined ? JSON.stringify(ctx.session) : ""
+    const ssession = safe_stringify_redacted(ctx.session)
     logger.debug(`${sreq} - Session: ${ssession.slice(0, 150)}...`)
     logger.silly(`${sreq} - Session: ${ssession}`)
 
-    const rbody = ctx.body !== undefined ? JSON.stringify(ctx.body) : ""
+    const rbody = safe_stringify_redacted(ctx.body)
     logger.debug(`${sreq} - Response: ${rbody.slice(0, 150)}...`)
     logger.silly(`${sreq} - Response: ${rbody}`)
 

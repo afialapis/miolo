@@ -1,4 +1,5 @@
 import { createSession } from "koa-session"
+import { resolve_session_secret } from "../../../../config/secret.mjs"
 // import store_koa_redis from './store_koa_redis.mjs'
 import { init_session_cache_store } from "./store.mjs"
 
@@ -8,9 +9,11 @@ import { init_session_cache_store } from "./store.mjs"
  * @param next
  */
 function init_session_middleware(app, sessionConfig, cacheConfig) {
-  const store = init_session_cache_store(cacheConfig, app.context.miolo.logger)
+  const logger = app.context.miolo.logger
+  const store = init_session_cache_store(cacheConfig, logger)
 
-  app.keys = [sessionConfig.secret || "*secret*"]
+  const secret = resolve_session_secret(sessionConfig?.secret, logger, "auth][session")
+  app.keys = [secret]
 
   const options = {
     // store: store_koa_redis,

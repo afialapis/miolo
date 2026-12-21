@@ -3,16 +3,33 @@ function _miolo_cacher_options_merge(def, opt, logger) {
   const redis_port = opt?.redis?.port || def?.redis?.port || process.env?.REDIS_PORT || 6379
 
   const redis_username =
-    opt?.redis?.username || def?.redis?.username || process.env?.REDIS_USERNAME || ""
+    opt?.redis?.username ||
+    def?.redis?.username ||
+    process.env?.MIOLO_REDIS_USERNAME ||
+    process.env?.REDIS_USERNAME ||
+    ""
   const redis_password =
-    opt?.redis?.password || def?.redis?.password || process.env?.REDIS_PASSWORD || ""
+    opt?.redis?.password ||
+    def?.redis?.password ||
+    process.env?.MIOLO_REDIS_PASSWORD ||
+    process.env?.REDIS_PASSWORD ||
+    ""
+
   let redis_credentials = ""
-  if (redis_username) {
-    redis_credentials = `${redis_username}${redis_password ? `:${redis_password}` : ""}@`
+  if (redis_username || redis_password) {
+    const encUser = redis_username ? encodeURIComponent(redis_username) : ""
+    const encPass = redis_password ? encodeURIComponent(redis_password) : ""
+    redis_credentials = encPass ? `${encUser}:${encPass}@` : `${encUser}@`
   }
 
+  const useTls =
+    opt?.redis?.tls === true || def?.redis?.tls === true || process.env?.MIOLO_REDIS_TLS === "true"
+  const scheme = useTls ? "rediss" : "redis"
+
   const redis_url =
-    opt?.redis?.url || def?.redis?.url || `redis://${redis_credentials}${redis_host}:${redis_port}`
+    opt?.redis?.url ||
+    def?.redis?.url ||
+    `${scheme}://${redis_credentials}${redis_host}:${redis_port}`
 
   return {
     type: opt?.type || def?.type,

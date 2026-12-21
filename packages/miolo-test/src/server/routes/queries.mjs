@@ -48,9 +48,10 @@ export default [
       }
     ]
   },
-  // for `restart` tests (guest auth)
+  // for `restart` and `routes` tests (unauthenticated)
   {
     prefix: "/noauth",
+    auth: { require: false },
     routes: [
       {
         url: "/query",

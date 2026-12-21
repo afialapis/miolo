@@ -37,7 +37,7 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
   init_headers_middleware(app, config.http)
 
   // Compress and body parser
-  init_body_middleware(app)
+  init_body_middleware(app, config.http?.body)
 
   // override koa's undocumented error handler
   init_catcher_middleware(app)

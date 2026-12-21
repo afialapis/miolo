@@ -13,6 +13,7 @@ export default () => {
     http,
     auth: {
       passport
+      //guest: {}
     },
     db,
     routes,

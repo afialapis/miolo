@@ -2,7 +2,9 @@ import { constants } from "node:zlib"
 import { bodyParser as koa_body_parser } from "@koa/bodyparser"
 import koa_compress from "koa-compress"
 
-const init_body_middleware = (app) => {
+const DEFAULT_BODY_LIMIT = "1mb"
+
+const init_body_middleware = (app, bodyConfig = {}) => {
   // Compress
 
   app.use(
@@ -21,9 +23,10 @@ const init_body_middleware = (app) => {
 
   app.use(
     koa_body_parser({
-      formLimit: "100mb",
-      jsonLimit: "100mb",
-      bufferLimit: "100mb"
+      formLimit: bodyConfig?.formLimit || DEFAULT_BODY_LIMIT,
+      jsonLimit: bodyConfig?.jsonLimit || DEFAULT_BODY_LIMIT,
+      textLimit: bodyConfig?.textLimit || DEFAULT_BODY_LIMIT,
+      bufferLimit: bodyConfig?.bufferLimit || DEFAULT_BODY_LIMIT
     })
   )
 }

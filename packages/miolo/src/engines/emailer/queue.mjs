@@ -2,7 +2,7 @@ import { v4 as uuidv4 } from "uuid"
 
 export const EMAIL_QUEUE = {}
 
-export async function email_queue_an_email(email, logger = undefined) {
+export function email_queue_an_email(email, logger = undefined) {
   const _loge = logger?.error || console.error
 
   try {

@@ -11,6 +11,14 @@ const get_script_version = () => {
   return _script_version
 }
 
+const _escape_html = (val) =>
+  String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+
 function _html_read(htmlFile) {
   if (!htmlFile) {
     return fallbackIndexHTML
@@ -114,11 +122,15 @@ export const ssr_html_renderer_make = async (
         `SSR Error rendering server entry:\n${error.toString()}\n${error.stack}`
       )
 
-      ssr_html = `
+      if (process.env.NODE_ENV === "production") {
+        ssr_html = "<div>Internal Server Error</div>"
+      } else {
+        ssr_html = `
       <div>
-        MIOLO: SSR Error: ${error.stack}
-      </div>      
+        MIOLO: SSR Error: <pre>${_escape_html(error?.stack || error)}</pre>
+      </div>
       `
+      }
     }
 
     const parsed_html = _feed_html(base_html, client, context, ssr_html)

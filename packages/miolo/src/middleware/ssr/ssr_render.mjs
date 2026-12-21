@@ -56,9 +56,13 @@ export async function init_ssr_render_middleware(app, config, devRender = undefi
       ctx.body = rendered_html
       ctx.status = 200
     } catch (e) {
-      ctx.body = e.stack
-      ctx.type = "text/html"
+      ctx.miolo?.logger?.error?.(`[render-ssr] Unexpected SSR error: ${e?.stack || e}`)
+      ctx.type = "text/plain"
       ctx.status = 500
+      ctx.body =
+        process.env.NODE_ENV === "production"
+          ? "Internal Server Error"
+          : e?.stack || String(e || "Internal Server Error")
     }
   }
 

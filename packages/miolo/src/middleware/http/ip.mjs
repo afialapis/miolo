@@ -5,6 +5,9 @@ export function normalize_ip(raw) {
     return undefined
   }
   let ip = raw.trim()
+  if (ip === "::1" || ip === "0:0:0:0:0:0:0:1") {
+    return "127.0.0.1"
+  }
   if (ip.startsWith("::ffff:")) {
     ip = ip.slice(7)
   }

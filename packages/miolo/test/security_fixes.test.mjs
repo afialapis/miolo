@@ -7,14 +7,25 @@ import Koa from "koa"
 import passport from "koa-passport"
 import { io as ioClient } from "socket.io-client"
 
+import make_config_defaults from "../src/config/defaults.mjs"
+import { is_unsafe_session_secret, resolve_session_secret } from "../src/config/secret.mjs"
 import { ipsum_set_ips } from "../src/engines/cron/ipsum.mjs"
+import buildErrorEmailBody from "../src/engines/logger/buildErrorEmailBody.mjs"
+import { mask_secret_id, safe_stringify_redacted } from "../src/engines/logger/redact.mjs"
+import Parser from "../src/engines/parser/Parser.mjs"
 import { init_socket } from "../src/engines/socket/index.mjs"
+import { init_basic_auth_middleware } from "../src/middleware/auth/basic.mjs"
+import { init_guest_auth_middleware } from "../src/middleware/auth/guest.mjs"
 import { init_passport_auth_middleware } from "../src/middleware/auth/passport/index.mjs"
 import { init_context_cache } from "../src/middleware/context/cache/index.mjs"
+import { miolo_cacher_options_for_session } from "../src/middleware/context/cache/options.mjs"
+import { init_body_middleware } from "../src/middleware/http/body.mjs"
 import { init_catcher_middleware } from "../src/middleware/http/catcher.mjs"
 import { CUSTOM_BLACKLIST_IPS } from "../src/middleware/http/custom_blacklist.mjs"
+import { init_headers_middleware } from "../src/middleware/http/headers.mjs"
 import { get_client_ip, normalize_ip } from "../src/middleware/http/ip.mjs"
 import { init_rate_limit_middleware } from "../src/middleware/http/ratelimit.mjs"
+import { init_request_middleware } from "../src/middleware/http/request.mjs"
 import { init_route_catch_js_error } from "../src/middleware/routes/catch_js_error.mjs"
 import attachCrudRoutes from "../src/middleware/routes/router/crud/attachCrudRoutes.mjs"
 import attachQueriesRoutes from "../src/middleware/routes/router/queries/attachQueriesRoutes.mjs"
@@ -1009,6 +1020,7 @@ test("security fixes: SSR context escaping and CRUD distinct validation", async 
     "Rate limit, IP resolution, live IPsum Set reload, and login brute-force limiter",
     async (t) => {
       // 1. IP normalization & spoofing resistance
+      assert.strictEqual(normalize_ip("::1"), "127.0.0.1")
       assert.strictEqual(normalize_ip("::ffff:192.0.2.5"), "192.0.2.5")
       assert.strictEqual(normalize_ip("2001:db8::1"), "2001:db8::1")
       assert.strictEqual(normalize_ip("not-an-ip"), undefined)
@@ -1103,6 +1115,589 @@ test("security fixes: SSR context escaping and CRUD distinct validation", async 
         headers: { "x-forwarded-for": ipLogin }
       })
       assert.strictEqual(otherRoute.status, 200)
+    }
+  )
+
+  await suite.test(
+    "HTTP security headers, CSRF Fetch-Metadata/Origin check, and 1mb body limit",
+    async (t) => {
+      const logger = makeLogger()
+      const app = new Koa()
+      app.context.miolo = { logger }
+
+      init_headers_middleware(app, {
+        proxy: true,
+        cors: false,
+        csrf: {
+          enabled: true,
+          allowedOrigins: ["https://trusted.example"],
+          exemptPaths: ["/webhook"]
+        }
+      })
+      init_body_middleware(app)
+      init_catcher_middleware(app)
+
+      app.use((ctx) => {
+        ctx.body = { ok: true, size: JSON.stringify(ctx.request.body || {}).length }
+      })
+
+      const server = http.createServer(app.callback())
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const { port } = server.address()
+      const baseUrl = `http://127.0.0.1:${port}`
+
+      t.after(async () => {
+        await new Promise((resolve) => server.close(resolve))
+      })
+
+      // 1. Default security headers on plain HTTP (no HSTS)
+      const getRes = await fetch(`${baseUrl}/ping`)
+      assert.strictEqual(getRes.status, 200)
+      assert.strictEqual(getRes.headers.get("x-content-type-options"), "nosniff")
+      assert.strictEqual(getRes.headers.get("x-frame-options"), "DENY")
+      assert.strictEqual(getRes.headers.get("referrer-policy"), "strict-origin-when-cross-origin")
+      assert.ok(getRes.headers.get("permissions-policy"))
+      assert.strictEqual(getRes.headers.get("x-dns-prefetch-control"), "off")
+      assert.strictEqual(getRes.headers.get("strict-transport-security"), null)
+      assert.strictEqual(getRes.headers.get("access-control-allow-origin"), null)
+
+      // 2. HSTS sent when proxied over HTTPS
+      const httpsRes = await fetch(`${baseUrl}/ping`, {
+        headers: { "x-forwarded-proto": "https" }
+      })
+      assert.strictEqual(
+        httpsRes.headers.get("strict-transport-security"),
+        "max-age=31536000; includeSubDomains"
+      )
+
+      // 3. CSRF blocks cross-site Sec-Fetch-Site and cross-origin Origin on POST
+      const csrfFetchSite = await fetch(`${baseUrl}/action`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "cross-site",
+          origin: "https://evil.example"
+        },
+        body: JSON.stringify({ a: 1 })
+      })
+      assert.strictEqual(csrfFetchSite.status, 403)
+
+      const csrfOriginOnly = await fetch(`${baseUrl}/action`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://evil.example"
+        },
+        body: JSON.stringify({ a: 1 })
+      })
+      assert.strictEqual(csrfOriginOnly.status, 403)
+
+      // 4. CSRF allows GET cross-site, POST same-origin, POST allowedOrigins, POST exemptPaths, and non-browser POST
+      const getCross = await fetch(`${baseUrl}/ping`, {
+        headers: { "sec-fetch-site": "cross-site", origin: "https://evil.example" }
+      })
+      assert.strictEqual(getCross.status, 200)
+
+      const postSameOrigin = await fetch(`${baseUrl}/action`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "same-origin",
+          origin: baseUrl
+        },
+        body: JSON.stringify({ a: 1 })
+      })
+      assert.strictEqual(postSameOrigin.status, 200)
+
+      const postAllowedOrigin = await fetch(`${baseUrl}/action`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "cross-site",
+          origin: "https://trusted.example"
+        },
+        body: JSON.stringify({ a: 1 })
+      })
+      assert.strictEqual(postAllowedOrigin.status, 200)
+
+      const postExempt = await fetch(`${baseUrl}/webhook`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "sec-fetch-site": "cross-site",
+          origin: "https://evil.example"
+        },
+        body: JSON.stringify({ a: 1 })
+      })
+      assert.strictEqual(postExempt.status, 200)
+
+      // 5. Default 1mb body limit rejects oversized JSON payloads with 413
+      const oversized = JSON.stringify({ data: "x".repeat(1.2 * 1024 * 1024) })
+      const tooBigRes = await fetch(`${baseUrl}/action`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: oversized
+      })
+      assert.strictEqual(tooBigRes.status, 413)
+    }
+  )
+
+  await suite.test(
+    "Guest auth signs & verifies HS256 tokens, rejects forged tokens, and sets HttpOnly/SameSite/correct maxAge",
+    async (t) => {
+      const logger = makeLogger()
+      const app = new Koa()
+      app.context.miolo = { logger }
+
+      const tenDaysMs = 86400 * 10 * 1000
+      init_guest_auth_middleware(
+        app,
+        {},
+        {
+          secret: "test-guest-secret-0123456789abcdef",
+          options: {
+            maxAge: tenDaysMs,
+            secure: false,
+            sameSite: "lax"
+          }
+        }
+      )
+
+      app.use((ctx) => {
+        ctx.body = { token: ctx.session.token, authenticated: ctx.session.authenticated }
+      })
+
+      const server = http.createServer(app.callback())
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const { port } = server.address()
+      const baseUrl = `http://127.0.0.1:${port}`
+
+      t.after(async () => {
+        await new Promise((resolve) => server.close(resolve))
+      })
+
+      // 1. First request issues a valid HS256 JWT with HttpOnly, SameSite=lax, and ~10-day expiration (not 27 years)
+      const r1 = await fetch(`${baseUrl}/`)
+      assert.strictEqual(r1.status, 200)
+      const body1 = await r1.json()
+      assert.strictEqual(body1.authenticated, true)
+      assert.strictEqual(body1.token.split(".").length, 3)
+
+      const setCookie = r1.headers.get("set-cookie") || ""
+      assert.ok(/httponly/i.test(setCookie), "guest cookie must be HttpOnly")
+      assert.ok(/samesite=lax/i.test(setCookie), "guest cookie must have SameSite=lax")
+
+      const expiresMatch = setCookie.match(/expires=([^;]+)/i)
+      assert.ok(expiresMatch, "guest cookie must have expires")
+      const expiresMs = Date.parse(expiresMatch[1]) - Date.now()
+      assert.ok(
+        expiresMs > tenDaysMs - 60_000 && expiresMs < tenDaysMs + 60_000,
+        `expected ~10 days expiration, got ${expiresMs}ms`
+      )
+
+      // 2. Sending the valid token back preserves the same token
+      const r2 = await fetch(`${baseUrl}/`, {
+        headers: { cookie: `token=${body1.token}` }
+      })
+      const body2 = await r2.json()
+      assert.strictEqual(body2.token, body1.token)
+
+      // 3. Forged / arbitrary / alg:none token is rejected and replaced with a new valid token
+      const algNoneHeader = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString(
+        "base64url"
+      )
+      const forgedPayload = Buffer.from(
+        JSON.stringify({ admin: true, buid: "forged", exp: Math.floor(Date.now() / 1000) + 3600 })
+      ).toString("base64url")
+      const algNoneToken = `${algNoneHeader}.${forgedPayload}.`
+
+      for (const badToken of ["arbitrary-garbage", `${body1.token}tampered`, algNoneToken]) {
+        const res = await fetch(`${baseUrl}/`, {
+          headers: { cookie: `token=${badToken}` }
+        })
+        const json = await res.json()
+        assert.notStrictEqual(json.token, badToken, `forged token "${badToken}" must be replaced`)
+        assert.strictEqual(json.token.split(".").length, 3)
+      }
+    }
+  )
+
+  await suite.test(
+    "Session secret validation rejects missing, short, and placeholder secrets in production",
+    async (t) => {
+      const prevEnv = process.env.NODE_ENV
+      t.after(() => {
+        if (prevEnv === undefined) {
+          delete process.env.NODE_ENV
+        } else {
+          process.env.NODE_ENV = prevEnv
+        }
+      })
+
+      const strongSecret = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+      assert.strictEqual(is_unsafe_session_secret(undefined), true)
+      assert.strictEqual(is_unsafe_session_secret("short-secret"), true)
+      assert.strictEqual(is_unsafe_session_secret("00000000-0000-0000-0000-000000000000"), true)
+      assert.strictEqual(is_unsafe_session_secret("SUPER_SECRET_KEY_KERE"), true)
+      assert.strictEqual(is_unsafe_session_secret("*secret*"), true)
+      assert.strictEqual(is_unsafe_session_secret(strongSecret), false)
+
+      // Production MUST throw on missing, short, or placeholder secrets
+      process.env.NODE_ENV = "production"
+      const prodLogger = makeLogger()
+      for (const bad of [
+        undefined,
+        "",
+        "too-short",
+        "00000000-0000-0000-0000-000000000000",
+        "SUPER_SECRET_KEY_KERE"
+      ]) {
+        assert.throws(
+          () => resolve_session_secret(bad, prodLogger),
+          /Unsafe or missing session\.secret/
+        )
+      }
+      assert.strictEqual(resolve_session_secret(strongSecret, prodLogger), strongSecret)
+
+      // Non-production warns and generates an ephemeral 64-hex secret when missing
+      process.env.NODE_ENV = "development"
+      const devLogger = makeLogger()
+      const generated = resolve_session_secret(undefined, devLogger)
+      assert.match(generated, /^[0-9a-f]{64}$/)
+      assert.ok(devLogger.logs.warn.length >= 1)
+    }
+  )
+
+  await suite.test(
+    "SMTP defaults enforce TLS certificate validation (rejectUnauthorized: true)",
+    (t) => {
+      const prevReject = process.env.MIOLO_MAILER_TLS_REJECT_UNAUTHORIZED
+      const prevPort = process.env.MIOLO_MAILER_PORT
+      const prevReqTls = process.env.MIOLO_MAILER_REQUIRE_TLS
+
+      t.after(() => {
+        if (prevReject === undefined) delete process.env.MIOLO_MAILER_TLS_REJECT_UNAUTHORIZED
+        else process.env.MIOLO_MAILER_TLS_REJECT_UNAUTHORIZED = prevReject
+        if (prevPort === undefined) delete process.env.MIOLO_MAILER_PORT
+        else process.env.MIOLO_MAILER_PORT = prevPort
+        if (prevReqTls === undefined) delete process.env.MIOLO_MAILER_REQUIRE_TLS
+        else process.env.MIOLO_MAILER_REQUIRE_TLS = prevReqTls
+      })
+
+      delete process.env.MIOLO_MAILER_TLS_REJECT_UNAUTHORIZED
+      delete process.env.MIOLO_MAILER_PORT
+      delete process.env.MIOLO_MAILER_REQUIRE_TLS
+
+      const defCfg = make_config_defaults()
+      assert.strictEqual(defCfg.mail.options.tls.rejectUnauthorized, true)
+      assert.strictEqual(defCfg.mail.options.port, 587)
+
+      process.env.MIOLO_MAILER_TLS_REJECT_UNAUTHORIZED = "false"
+      process.env.MIOLO_MAILER_REQUIRE_TLS = "true"
+      const customCfg = make_config_defaults()
+      assert.strictEqual(customCfg.mail.options.tls.rejectUnauthorized, false)
+      assert.strictEqual(customCfg.mail.options.requireTLS, true)
+    }
+  )
+
+  await suite.test(
+    "Log redaction strips passwords, tokens, and secrets from request/session/response logs",
+    async (t) => {
+      // 1. Direct redaction utility checks including circular reference
+      const circular = { username: "alice", password: "SuperSecretPassword123!" }
+      circular.self = circular
+      const out = safe_stringify_redacted(circular)
+      assert.ok(out.includes('"username":"alice"'))
+      assert.ok(!out.includes("SuperSecretPassword123!"))
+      assert.ok(out.includes('"[REDACTED]"'))
+      assert.ok(out.includes('"[Circular]"'))
+      assert.strictEqual(mask_secret_id("1234567890abcdef"), "123456...")
+
+      // 2. End-to-end request middleware log check
+      const logger = makeLogger()
+      const app = new Koa()
+      app.context.miolo = { logger }
+      app.use(bodyParser())
+      init_request_middleware(app, {})
+
+      app.use((ctx) => {
+        ctx.session = {
+          user: { id: 1, name: "alice", token: "SecretGuestTokenXYZ" },
+          oauth_google_state: "SecretOauthState999",
+          token: "SecretSessionToken888"
+        }
+        ctx.body = { ok: true, api_key: "SecretApiKey777" }
+      })
+
+      const server = http.createServer(app.callback())
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const { port } = server.address()
+      const baseUrl = `http://127.0.0.1:${port}`
+
+      t.after(async () => {
+        await new Promise((resolve) => server.close(resolve))
+      })
+
+      await fetch(`${baseUrl}/api/user/chpwd`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          username: "alice",
+          passwords: { current: "OldPass!123", new: "NewPass!456" },
+          password: "DirectPassword!789"
+        })
+      })
+
+      const allLogs = [
+        ...logger.logs.info,
+        ...logger.logs.debug,
+        ...logger.logs.silly,
+        ...logger.logs.warn,
+        ...logger.logs.error
+      ].join("\n")
+
+      for (const secret of [
+        "OldPass!123",
+        "NewPass!456",
+        "DirectPassword!789",
+        "SecretGuestTokenXYZ",
+        "SecretOauthState999",
+        "SecretSessionToken888",
+        "SecretApiKey777"
+      ]) {
+        assert.ok(!allLogs.includes(secret), `log output must never contain "${secret}"`)
+      }
+      assert.ok(allLogs.includes("[REDACTED]"))
+    }
+  )
+
+  await suite.test(
+    "Error responses hide stack traces & internal SQL errors in prod and error emails escape HTML",
+    async (t) => {
+      const prevEnv = process.env.NODE_ENV
+      t.after(() => {
+        if (prevEnv === undefined) delete process.env.NODE_ENV
+        else process.env.NODE_ENV = prevEnv
+      })
+
+      // 1. buildErrorEmailBody escapes HTML in message, stack, and metadata + redacts secrets
+      const emailHtml = buildErrorEmailBody({
+        timestamp: "2026-12-21T00:00:00Z",
+        level: "error",
+        message: 'Boom <img src=x onerror=alert(1)>\n<a href="https://evil.example">Click</a>',
+        stack: "Error: <script>alert(1)</script>\n  at /srv/secret/app.mjs:10",
+        "<badKey>": { note: "<b>phish</b>", password: "EmailLeakPassword!" }
+      })
+      assert.ok(!emailHtml.includes("<img src=x"))
+      assert.ok(!emailHtml.includes("<script>alert(1)</script>"))
+      assert.ok(!emailHtml.includes("<badKey>"))
+      assert.ok(!emailHtml.includes("<b>phish</b>"))
+      assert.ok(!emailHtml.includes("EmailLeakPassword!"))
+      assert.ok(emailHtml.includes("&lt;img src=x"))
+      assert.ok(emailHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"))
+      assert.ok(emailHtml.includes("[REDACTED]"))
+
+      // 2. SSR render error escapes stack in dev and hides stack completely in production
+      const logger = makeLogger()
+      const throwingRender = () => {
+        throw new Error("SSR fail <script>alert(1)</script>")
+      }
+
+      process.env.NODE_ENV = "development"
+      const devRenderer = await ssr_html_renderer_make(
+        { vite: {} },
+        { server: "false" },
+        "",
+        "./build/cli/app.js",
+        async (_app, _ctx, baseHtml) => [baseHtml, throwingRender]
+      )
+      const devHtml = await devRenderer({ miolo: { logger } }, {})
+      assert.ok(!devHtml.includes("<script>alert(1)</script>"))
+      assert.ok(devHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"))
+
+      process.env.NODE_ENV = "production"
+      const prodHtml = await devRenderer({ miolo: { logger } }, {})
+      assert.ok(!prodHtml.includes("SSR fail"))
+      assert.ok(!prodHtml.includes("MIOLO: SSR Error"))
+      assert.ok(prodHtml.includes("Internal Server Error"))
+
+      // 3. Queries route catch hides internal DB error messages in production
+      const router = new Router()
+      attachQueriesRoutes(
+        router,
+        [
+          {
+            prefix: "/api",
+            routes: [
+              {
+                url: "db-crash",
+                method: "GET",
+                auth: { require: false },
+                callback: async () => {
+                  throw new Error('relation "secret_table" does not exist at line 42')
+                }
+              }
+            ]
+          }
+        ],
+        logger
+      )
+      const layer = router.stack.find((l) => l.path === "/api/db-crash")
+      const ctx = {
+        request: { url: "/api/db-crash", body: {} },
+        miolo: { logger },
+        status: 200,
+        body: undefined
+      }
+      await layer.stack[0](ctx)
+      assert.strictEqual(ctx.status, 500)
+      assert.deepStrictEqual(ctx.body, { ok: false, error: "Internal Server Error" })
+    }
+  )
+
+  await suite.test(
+    "Redis cache options include password without username and URL-encode special characters",
+    () => {
+      const logger = makeLogger()
+
+      // 1. Password-only (standard Redis requirepass) with special chars (@, :, /, #)
+      const passOnly = miolo_cacher_options_for_session(
+        {
+          cache: {
+            default: {
+              type: "redis",
+              redis: { host: "127.0.0.1", port: 6379, password: "p@ss:word/#1" }
+            },
+            session: { namespace: "miolo-session" }
+          }
+        },
+        logger
+      )
+      assert.strictEqual(passOnly.redis.url, "redis://:p%40ss%3Aword%2F%231@127.0.0.1:6379")
+
+      // 2. Username + password + TLS
+      const aclTls = miolo_cacher_options_for_session(
+        {
+          cache: {
+            default: {
+              type: "redis",
+              redis: {
+                host: "redis.internal",
+                port: 6380,
+                username: "app@user",
+                password: "s:e/c#ret",
+                tls: true
+              }
+            },
+            session: { namespace: "miolo-session" }
+          }
+        },
+        logger
+      )
+      assert.strictEqual(
+        aclTls.redis.url,
+        "rediss://app%40user:s%3Ae%2Fc%23ret@redis.internal:6380"
+      )
+
+      // 3. No credentials -> plain redis://host:port
+      const noAuth = miolo_cacher_options_for_session(
+        {
+          cache: {
+            default: {
+              type: "redis",
+              redis: { host: "127.0.0.1", port: 6379 }
+            },
+            session: { namespace: "miolo-session" }
+          }
+        },
+        logger
+      )
+      assert.strictEqual(noAuth.redis.url, "redis://127.0.0.1:6379")
+    }
+  )
+
+  await suite.test(
+    "Basic auth preserves colons in passwords, sends WWW-Authenticate, unwraps [user, msg], and Parser validates strictly",
+    async (t) => {
+      // 1. Basic auth HTTP test
+      const logger = makeLogger()
+      const app = new Koa()
+      app.context.miolo = { logger }
+
+      init_basic_auth_middleware(app, {
+        realm: 'Admin "Zone"',
+        auth_user: async (username, password) => {
+          if (username === "alice" && password === "p@ss:with:colons") {
+            return [{ id: 1, username: "alice" }, undefined]
+          }
+          return [undefined, "Invalid credentials"]
+        }
+      })
+
+      app.use((ctx) => {
+        ctx.body = { ok: true, user: ctx.session.user }
+      })
+
+      const server = http.createServer(app.callback())
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const { port } = server.address()
+      const baseUrl = `http://127.0.0.1:${port}`
+
+      t.after(async () => {
+        await new Promise((resolve) => server.close(resolve))
+      })
+
+      // Missing auth -> 401 with real WWW-Authenticate header and ok: false
+      const noHdr = await fetch(`${baseUrl}/`)
+      assert.strictEqual(noHdr.status, 401)
+      assert.strictEqual(
+        noHdr.headers.get("www-authenticate"),
+        'Basic realm="Admin \\"Zone\\"", charset="UTF-8"'
+      )
+      assert.strictEqual((await noHdr.json()).ok, false)
+
+      // Non-Basic scheme (Bearer) -> 401
+      const bearer = await fetch(`${baseUrl}/`, {
+        headers: { authorization: "Bearer some-jwt-token" }
+      })
+      assert.strictEqual(bearer.status, 401)
+
+      // Wrong password returning [undefined, msg] MUST fail with 401 (no tuple truthiness bypass)
+      const wrongCreds = Buffer.from("alice:wrong").toString("base64")
+      const wrongRes = await fetch(`${baseUrl}/`, {
+        headers: { authorization: `Basic ${wrongCreds}` }
+      })
+      assert.strictEqual(wrongRes.status, 401)
+
+      // Password containing colons succeeds and unwraps user object from [user, msg]
+      const goodCreds = Buffer.from("alice:p@ss:with:colons").toString("base64")
+      const goodRes = await fetch(`${baseUrl}/`, {
+        headers: { authorization: `Basic ${goodCreds}` }
+      })
+      assert.strictEqual(goodRes.status, 200)
+      assert.deepStrictEqual(await goodRes.json(), {
+        ok: true,
+        user: { id: 1, username: "alice" }
+      })
+
+      // 2. Parser strict validation checks
+      const p = new Parser()
+      assert.strictEqual(p.parse_value_float("12.5"), 12.5)
+      assert.strictEqual(typeof p.parse_value_float("12.5"), "number")
+      assert.strictEqual(p.parse_value_float("12.5; DROP TABLE", false, null), null)
+      assert.strictEqual(p.parse_value_float("", false, null), null)
+      assert.strictEqual(p.parse_value_float("Infinity", false, null), null)
+
+      assert.strictEqual(p.parse_value_int("42"), 42)
+      assert.strictEqual(p.parse_value_int("42; DROP TABLE", false, null), null)
+      assert.strictEqual(p.parse_value_int("12.5", false, null), null)
+
+      assert.strictEqual(p.parse_value_bool(undefined, false, true), true)
+      assert.throws(() => p.parse_value_bool(undefined, true), /Wrong bool value passed/)
+
+      assert.strictEqual(p.parse_value_obj([1, 2], false, null), null)
+      assert.deepStrictEqual(p.parse_value_obj({ a: 1 }), { a: 1 })
     }
   )
 })

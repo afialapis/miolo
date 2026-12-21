@@ -34,7 +34,7 @@ export default function TodoList() {
                   {todo.done ? <Check size={16} /> : <CircleQuestionMark size={16} />}
                 </Button>
                 <span
-                  className={`text-lg ${
+                  className={`text-md ${
                     todo.done
                       ? "line-through text-gray-500 dark:text-gray-400"
                       : "text-gray-800 dark:text-gray-200"
@@ -46,7 +46,7 @@ export default function TodoList() {
               <Button
                 onClick={() => removeTodo(todo.id)}
                 disabled={!canEdit}
-                className={`p-1.5 rounded-full transition-colors   ${useCrud ? "text-pink-500 hover:text-pink-400 dark:text-gray-400 dark:hover:text-pink-400 hover:bg-pink-50 dark:hover:bg-gray-700" : "text-gray-500 hover:text-blue-500 dark:text-gray-400 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-gray-700"}`}
+                className={`w-6 h-6 p-1.5 rounded-full transition-colors   ${useCrud ? "text-pink-500 hover:text-pink-400 dark:text-gray-400 dark:hover:text-pink-400 hover:bg-pink-50 dark:hover:bg-gray-700" : "text-gray-500 hover:text-blue-500 dark:text-gray-400 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-gray-700"}`}
                 aria-label="Delete todo"
               >
                 <Trash2 size={18} />

@@ -29,6 +29,7 @@ export function NavUser() {
 
   const twoLetters = session.name.slice(0, 2).toUpperCase()
   const avatarSrc = `/static/img/default/profile.png`
+  const someAuth = ["local", "google", "basic"].includes(authMethod)
 
   return (
     <SidebarMenu>
@@ -87,15 +88,17 @@ export function NavUser() {
               Perfil
             </DropdownMenuItem>
             */}
-            <DropdownMenuItem onSelect={() => navigate("/security")}>
-              <Shield />
-              Seguridad
-            </DropdownMenuItem>
-            {["local", "google", "basic"].includes(authMethod) && (
-              <DropdownMenuItem onSelect={() => logout()}>
-                <LogOut />
-                Cerrar sesión
-              </DropdownMenuItem>
+            {someAuth && (
+              <>
+                <DropdownMenuItem onSelect={() => navigate("/security")}>
+                  <Shield />
+                  Seguridad
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => logout()}>
+                  <LogOut />
+                  Cerrar sesión
+                </DropdownMenuItem>
+              </>
             )}
           </DropdownMenuContent>
         </DropdownMenu>

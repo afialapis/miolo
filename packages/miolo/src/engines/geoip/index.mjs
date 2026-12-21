@@ -5,7 +5,7 @@ let _geoip_reader
 
 const _geoip_def_local_ips = [
   "127.0.0.1",
-  "::1:",
+  "::1",
   "172.19.0.1" // Docker inner - probably healthcheck
 ]
 

@@ -1,20 +1,27 @@
 import koa_mount from "koa-mount"
 
-const _get_basic_credentials = (req) => {
-  let sauth = req?.headers?.authorization
+const BASIC_AUTH_RE = /^Basic\s+([A-Za-z0-9+/=]+)$/i
 
-  if (!sauth) {
+const _get_basic_credentials = (req) => {
+  const sauth = req?.headers?.authorization
+
+  if (typeof sauth !== "string") {
+    return undefined
+  }
+
+  const match = BASIC_AUTH_RE.exec(sauth.trim())
+  if (!match) {
     return undefined
   }
 
   try {
-    sauth = sauth.replace("Basic ", "")
-    try {
-      sauth = Buffer.from(sauth, "base64").toString()
-    } catch (_) {
-      sauth = atob(sauth)
+    const decoded = Buffer.from(match[1], "base64").toString("utf8")
+    const colonIdx = decoded.indexOf(":")
+    if (colonIdx < 0) {
+      return undefined
     }
-    const [username, password] = sauth.split(":")
+    const username = decoded.slice(0, colonIdx)
+    const password = decoded.slice(colonIdx + 1)
     return { username, password }
   } catch (_) {
     return undefined
@@ -26,6 +33,10 @@ const init_basic_auth_middleware = (app, options) => {
   if (!realm) {
     realm = "Secure Area"
   }
+  const safeRealm = String(realm)
+    .replace(/[\r\n]/g, "")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
 
   async function basic_auth_middleware(ctx, next) {
     let aaccount
@@ -34,39 +45,29 @@ const init_basic_auth_middleware = (app, options) => {
     } catch (_) {}
 
     const unauth_err = () => {
-      // This will show error logs on the catcher middleware
-      //return ctx.throw(
-      //  401,
-      //  null,
-      //  {
-      //    headers: {
-      //      'WWW-Authenticate': 'Basic realm="' + realm.replace(/"/g, '\\"') + '"'
-      //    }
-      //  }
-      //)
-
       ctx.session = {
         user: undefined,
         authenticated: false,
         auth_method: undefined
       }
 
+      ctx.status = 401
+      ctx.set("WWW-Authenticate", `Basic realm="${safeRealm}", charset="UTF-8"`)
       ctx.body = {
-        ok: true,
+        ok: false,
         data: {
           user: undefined,
           authenticated: false
         }
       }
-      ctx.response.status = 401
-      ctx.response.headers["WWW-Authenticate"] = 'Basic realm="' + realm.replace(/"/g, '\\"') + '"'
     }
 
     if (!aaccount) {
       return unauth_err()
     }
 
-    const user = await auth_user(aaccount.username, aaccount.password, ctx)
+    const authResult = await auth_user(aaccount.username, aaccount.password, ctx)
+    const user = Array.isArray(authResult) ? authResult[0] : authResult
 
     if (user === false || user === undefined || user === null) {
       return unauth_err()

@@ -1,3 +1,4 @@
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { transformPackageJson } from "./pkgjson.mjs"
@@ -111,6 +112,18 @@ export function copyDirectory(src, dest, appName, options = {}) {
           content = transformPackageJson(content, appName)
         } else {
           content = transformContent(content, appName)
+          if (item === ".env" || item.startsWith(".env.")) {
+            const genSecret = () => crypto.randomBytes(32).toString("hex")
+            content = content
+              .replace(
+                /^MIOLO_SESSION_SALT=00000000-0000-0000-0000-000000000000$/m,
+                `MIOLO_SESSION_SALT=${genSecret()}`
+              )
+              .replace(
+                /^MIOLO_SESSION_SECRET=00000000-0000-0000-0000-000000000000$/m,
+                `MIOLO_SESSION_SECRET=${genSecret()}`
+              )
+          }
         }
 
         fs.writeFileSync(destPath, content, "utf8")
@@ -164,6 +177,18 @@ export function copyTemplate(sourcePath, destPath, appName, options = {}) {
           content = transformPackageJson(content, appName)
         } else {
           content = transformContent(content, appName)
+          if (item === ".env" || item.startsWith(".env.")) {
+            const genSecret = () => crypto.randomBytes(32).toString("hex")
+            content = content
+              .replace(
+                /^MIOLO_SESSION_SALT=00000000-0000-0000-0000-000000000000$/m,
+                `MIOLO_SESSION_SALT=${genSecret()}`
+              )
+              .replace(
+                /^MIOLO_SESSION_SECRET=00000000-0000-0000-0000-000000000000$/m,
+                `MIOLO_SESSION_SECRET=${genSecret()}`
+              )
+          }
         }
 
         fs.writeFileSync(destItemPath, content, "utf8")
