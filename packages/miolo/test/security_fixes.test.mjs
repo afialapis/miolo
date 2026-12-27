@@ -50,6 +50,7 @@ import {
 import { init_session_cache_store } from "../src/middleware/auth/passport/session/store.mjs"
 import { init_context_cache } from "../src/middleware/context/cache/index.mjs"
 import { miolo_cacher_options_for_session } from "../src/middleware/context/cache/options.mjs"
+import { is_scanner_probe_path } from "../src/middleware/http/autoban.mjs"
 import { init_body_middleware } from "../src/middleware/http/body.mjs"
 import { init_catcher_middleware } from "../src/middleware/http/catcher.mjs"
 import { CUSTOM_BLACKLIST_IPS } from "../src/middleware/http/custom_blacklist.mjs"
@@ -62,6 +63,7 @@ import { init_rate_limit_middleware } from "../src/middleware/http/ratelimit.mjs
 import { init_request_middleware } from "../src/middleware/http/request.mjs"
 import { init_route_catch_js_error } from "../src/middleware/routes/catch_js_error.mjs"
 import attachCrudRoutes from "../src/middleware/routes/router/crud/attachCrudRoutes.mjs"
+import { init_router } from "../src/middleware/routes/router/index.mjs"
 import attachQueriesRoutes from "../src/middleware/routes/router/queries/attachQueriesRoutes.mjs"
 import { query_string_to_json } from "../src/middleware/routes/router/utils.mjs"
 import { ssr_context_builder_make } from "../src/middleware/ssr/context.mjs"
@@ -2661,6 +2663,194 @@ test("security fixes: SSR context escaping and CRUD distinct validation", async 
       const p = new Parser()
       assert.strictEqual(p.parse_field_str({}, "toString", false, "fallback"), "fallback")
       assert.throws(() => p.parse_value_str({ toString: 1 }, true), Error)
+    }
+  )
+
+  await suite.test(
+    "Rate-limit warn logging, API 404/405 without SSR fallback, scanner probe interception, and auto-ban",
+    async (t) => {
+      // 1. Scanner probe path detection (including percent-encoded paths) & benign exclusions
+      for (const probe of [
+        "/wp-login.php",
+        "/wp-admin/install.php",
+        "/.git/config",
+        "/%2egit/config",
+        "/.env",
+        "/.env.production",
+        "/phpmyadmin/index.php",
+        "/config.php",
+        "/config.json",
+        "/cgi-bin/test.cgi",
+        "/actuator/env"
+      ]) {
+        assert.strictEqual(is_scanner_probe_path(probe), true, `expected probe: ${probe}`)
+      }
+      for (const benign of [
+        "/",
+        "/security",
+        "/config",
+        "/todos/123",
+        "/favicon.ico",
+        "/robots.txt",
+        "/manifest.json",
+        "/sw.js",
+        "/apple-touch-icon-180x180.png",
+        "/.well-known/acme-challenge/token123"
+      ]) {
+        assert.strictEqual(is_scanner_probe_path(benign), false, `expected benign: ${benign}`)
+      }
+
+      // 2. End-to-end HTTP test: logs on 429/403, API 404/405, scanner probes, autoban, auth & whitelist exemptions
+      const logger = makeLogger()
+      const app = new Koa()
+      app.context.miolo = { logger }
+      init_catcher_middleware(app)
+      init_headers_middleware(app, { proxy: true, maxIpsCount: 1, csrf: false })
+      init_rate_limit_middleware(
+        app,
+        {
+          max: 5,
+          duration: 60000,
+          whitelist_ips: ["198.51.100.1"],
+          ipsum_folder: "/nonexistent-ipsum-dir-for-test",
+          auth: { max: 2, duration: 60000 },
+          autoban: { enabled: true, maxStrikes: 3, windowMs: 60000, banDuration: 60000 }
+        },
+        ["/login"]
+      )
+
+      // Simulate optional authenticated session via test header
+      app.use(async (ctx, next) => {
+        if (ctx.headers["x-test-authed"] === "1") {
+          ctx.session = { authenticated: true, user: { id: 1 } }
+        }
+        await next()
+      })
+
+      init_router(app, {
+        queries: [
+          {
+            prefix: "api",
+            routes: [
+              {
+                method: "POST",
+                url: "/only-post",
+                auth: { require: false },
+                callback: async () => ({ ok: true, data: { posted: true } })
+              }
+            ]
+          }
+        ]
+      })
+
+      // Simulated SSR catch-all
+      let ssrHits = 0
+      app.use((ctx) => {
+        ssrHits += 1
+        ctx.body = { ssr: true, path: ctx.path }
+      })
+
+      const server = http.createServer(app.callback())
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+      const baseUrl = `http://127.0.0.1:${server.address().port}`
+      t.after(() => new Promise((resolve) => server.close(resolve)))
+
+      // Normal SPA route reaches SSR
+      const spaRes = await fetch(`${baseUrl}/security`, {
+        headers: { "x-forwarded-for": "203.0.113.10" }
+      })
+      assert.strictEqual(spaRes.status, 200)
+      assert.strictEqual(ssrHits, 1)
+
+      // Attacker IP: strike 1 (probe .php -> 404, no SSR), strike 2 (GET /api/only-post -> 405),
+      // strike 3 (GET /api/missing -> 404) -> auto-banned -> subsequent GET / returns 403!
+      const botIp = "203.0.113.99"
+      const s1 = await fetch(`${baseUrl}/wp-login.php`, {
+        headers: { "x-forwarded-for": botIp }
+      })
+      assert.strictEqual(s1.status, 404)
+      assert.strictEqual(ssrHits, 1, "scanner probe must NOT invoke SSR")
+
+      const s2 = await fetch(`${baseUrl}/api/only-post`, {
+        headers: { "x-forwarded-for": botIp }
+      })
+      assert.strictEqual(s2.status, 405)
+      assert.ok((s2.headers.get("allow") || "").includes("POST"))
+      assert.strictEqual(ssrHits, 1, "API 405 must NOT invoke SSR")
+
+      const s3 = await fetch(`${baseUrl}/api/nonexistent`, {
+        headers: { "x-forwarded-for": botIp }
+      })
+      assert.strictEqual(s3.status, 404)
+      assert.strictEqual(ssrHits, 1, "API 404 must NOT invoke SSR")
+
+      // Bot is now auto-banned -> even valid SPA path /security returns 403
+      const bannedRes = await fetch(`${baseUrl}/security`, {
+        headers: { "x-forwarded-for": botIp }
+      })
+      assert.strictEqual(bannedRes.status, 403)
+      assert.strictEqual(app.context.miolo.autoban.isBanned(botIp), true)
+      assert.ok(
+        logger.logs.warn.some((m) => m.includes("Auto-banned") && m.includes(botIp)),
+        "auto-ban must log a warn message"
+      )
+
+      // Unbanning restores access
+      app.context.miolo.autoban.unban(botIp)
+      const afterUnban = await fetch(`${baseUrl}/security`, {
+        headers: { "x-forwarded-for": botIp }
+      })
+      assert.strictEqual(afterUnban.status, 200)
+
+      // Authenticated user hitting /api/missing 4 times gets 404 but is NEVER auto-banned
+      const authedIp = "203.0.113.20"
+      for (let i = 0; i < 4; i++) {
+        const res = await fetch(`${baseUrl}/api/old-pwa-route`, {
+          headers: { "x-forwarded-for": authedIp, "x-test-authed": "1" }
+        })
+        assert.strictEqual(res.status, 404)
+      }
+      assert.strictEqual(app.context.miolo.autoban.isBanned(authedIp), false)
+
+      // Whitelisted IP hitting probes is NEVER auto-banned
+      const whiteIp = "198.51.100.1"
+      for (let i = 0; i < 4; i++) {
+        const res = await fetch(`${baseUrl}/wp-login.php`, {
+          headers: { "x-forwarded-for": whiteIp }
+        })
+        assert.strictEqual(res.status, 404)
+      }
+      assert.strictEqual(app.context.miolo.autoban.isBanned(whiteIp), false)
+
+      // General rate limit (max=5) logs warn on 429
+      const spamIp = "203.0.113.77"
+      for (let i = 0; i < 5; i++) {
+        await fetch(`${baseUrl}/security`, { headers: { "x-forwarded-for": spamIp } })
+      }
+      const limited429 = await fetch(`${baseUrl}/security`, {
+        headers: { "x-forwarded-for": spamIp }
+      })
+      assert.strictEqual(limited429.status, 429)
+      assert.ok(
+        logger.logs.warn.some((m) => m.includes("Rate limit exceeded (429)") && m.includes(spamIp)),
+        "general 429 must log a warn message"
+      )
+
+      // Auth brute-force rate limit (max=2) logs warn on 429
+      const bfIp = "203.0.113.88"
+      await fetch(`${baseUrl}/login`, { method: "POST", headers: { "x-forwarded-for": bfIp } })
+      await fetch(`${baseUrl}/login`, { method: "POST", headers: { "x-forwarded-for": bfIp } })
+      const bf429 = await fetch(`${baseUrl}/login`, {
+        method: "POST",
+        headers: { "x-forwarded-for": bfIp }
+      })
+      assert.strictEqual(bf429.status, 429)
+      assert.ok(
+        logger.logs.warn.some(
+          (m) => m.includes("Brute-force rate limit exceeded (429)") && m.includes(bfIp)
+        ),
+        "auth 429 must log a warn message"
+      )
     }
   )
 })

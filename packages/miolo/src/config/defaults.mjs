@@ -110,6 +110,14 @@ export default function make_config_defaults() {
           duration: parseInt(process.env.MIOLO_RATELIMIT_AUTH_DURATION || 15 * 60 * 1000, 10)
           // Extra POST paths to protect in addition to passport local_url_login (e.g. ["/api/user/forgot"])
           // paths: []
+        },
+        // Auto-ban IPs after repeated scanner probes (.php, /.git, /.env, /wp-*) or unauthenticated API 404/405
+        autoban: {
+          enabled: process.env.MIOLO_AUTOBAN_ENABLED !== "false",
+          maxStrikes: parseInt(process.env.MIOLO_AUTOBAN_MAX_STRIKES || 5, 10),
+          windowMs: parseInt(process.env.MIOLO_AUTOBAN_WINDOW_MS || 10 * 60 * 1000, 10),
+          banDuration: parseInt(process.env.MIOLO_AUTOBAN_DURATION || 24 * 60 * 60 * 1000, 10)
+          // extraProbePatterns: []
         }
       },
 

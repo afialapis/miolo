@@ -1,6 +1,8 @@
 import ratelimit from "koa-ratelimit"
 import { magenta, yellow } from "tinguir"
 import { ipsum_has_ip, ipsum_read_ips } from "../../engines/cron/ipsum.mjs"
+import { sanitize_log_str } from "../../engines/logger/redact.mjs"
+import { create_autoban_manager, is_scanner_probe_path } from "./autoban.mjs"
 import { CUSTOM_BLACKLIST_IPS } from "./custom_blacklist.mjs"
 import { get_client_ip, normalize_ip } from "./ip.mjs"
 
@@ -8,6 +10,7 @@ const DEFAULT_AUTH_RATELIMIT_MAX = 20
 const DEFAULT_AUTH_RATELIMIT_DURATION = 15 * 60 * 1000
 const DEFAULT_MAX_AUTH_TRACKED_IPS = 10000
 const DEFAULT_MAX_RATELIMIT_TRACKED_IPS = 50000
+const BLACKLIST_LOG_THROTTLE_MS = 60 * 1000
 
 function _normalize_route_path(rawPath) {
   if (typeof rawPath !== "string" || rawPath.length === 0) {
@@ -75,15 +78,61 @@ function init_rate_limit_middleware(app, config, authPaths = []) {
     return whitelistSet.has(ip)
   }
 
+  const whitelistFn = config?.whitelist || _def_whitelist
+  const autoban = create_autoban_manager(config?.autoban, miolo.logger, whitelistFn)
+  app.context.miolo.autoban = autoban
+
+  const blacklistLogTimes = new Map()
+  const _should_log_blacklist = (ip) => {
+    const now = Date.now()
+    const prev = blacklistLogTimes.get(ip) || 0
+    if (now - prev >= BLACKLIST_LOG_THROTTLE_MS) {
+      if (blacklistLogTimes.size >= 5000) {
+        const oldest = blacklistLogTimes.keys().next().value
+        if (oldest !== undefined) blacklistLogTimes.delete(oldest)
+      }
+      blacklistLogTimes.set(ip, now)
+      return true
+    }
+    return false
+  }
+
   const _def_blacklist = (ctx) => {
     const ip = get_client_ip(ctx)
-    const doit = staticBlacklistSet.has(ip) || ipsum_has_ip(ip)
+    const isStatic = staticBlacklistSet.has(ip)
+    const isIpsum = !isStatic && ipsum_has_ip(ip)
+    const isAutoBanned = !isStatic && !isIpsum && autoban.isBanned(ip)
 
-    if (doit) {
-      ctx.miolo.logger.debug(`Rejecting ${yellow("blacklisted")} ${magenta(ip)}`)
+    if (isStatic || isIpsum) {
+      const source = isStatic ? "static" : "ipsum"
+      const safePath = sanitize_log_str(ctx.path || "/", 200)
+      if (_should_log_blacklist(ip)) {
+        ctx.miolo.logger.warn(
+          `[ratelimit] Rejecting ${yellow("blacklisted")} ${magenta(ip)} (${source}) on ${ctx.method} ${safePath}`
+        )
+      } else {
+        ctx.miolo.logger.debug(
+          `[ratelimit] Rejecting ${yellow("blacklisted")} ${magenta(ip)} (${source}) on ${ctx.method} ${safePath}`
+        )
+      }
+      return true
     }
 
-    return doit
+    if (isAutoBanned) {
+      const safePath = sanitize_log_str(ctx.path || "/", 200)
+      if (autoban.shouldLogBanRejection(ip)) {
+        ctx.miolo.logger.warn(
+          `[ratelimit][autoban] Rejecting ${yellow("auto-banned")} ${magenta(ip)} on ${ctx.method} ${safePath}`
+        )
+      } else {
+        ctx.miolo.logger.debug(
+          `[ratelimit][autoban] Rejecting ${yellow("auto-banned")} ${magenta(ip)} on ${ctx.method} ${safePath}`
+        )
+      }
+      return true
+    }
+
+    return false
   }
 
   const maxTrackedGeneral =
@@ -117,11 +166,35 @@ function init_rate_limit_middleware(app, config, authPaths = []) {
     duration,
     errorMessage: config?.errorMessage || "Rate Limit reached",
 
-    whitelist: config?.whitelist || _def_whitelist,
-    blacklist: config?.blacklist || _def_blacklist
+    whitelist: whitelistFn,
+    blacklist: config?.blacklist || _def_blacklist,
+
+    onLimited: (ctx) => {
+      const ip = get_client_ip(ctx)
+      const safePath = sanitize_log_str(ctx.path || "/", 200)
+      const retryAfter = ctx.state?.rateLimit?.after ?? "?"
+      ctx.miolo.logger.warn(
+        `[ratelimit] Rate limit exceeded (429) for ${magenta(ip)} on ${ctx.method} ${safePath} (retry in ${retryAfter}s)`
+      )
+    }
   }
 
   app.use(ratelimit(rateLimitConfig))
+
+  // Early interception of obvious vulnerability scanner probes (.php, /.git, /.env, /wp-*, etc.)
+  // Returns 404 immediately before body parsing and React SSR, and records an autoban strike.
+  if (autoban.enabled) {
+    app.use(async (ctx, next) => {
+      if (is_scanner_probe_path(ctx.path, autoban.extraProbePatterns)) {
+        const safePath = sanitize_log_str(ctx.path || "/", 200)
+        await autoban.recordStrike(ctx, `probe ${ctx.method} ${safePath}`)
+        ctx.status = 404
+        ctx.body = "Not Found"
+        return
+      }
+      await next()
+    })
+  }
 
   // Stricter rate limit on authentication endpoints (brute-force protection)
   const authCfg = config?.auth
@@ -149,7 +222,6 @@ function init_rate_limit_middleware(app, config, authPaths = []) {
           : DEFAULT_MAX_AUTH_TRACKED_IPS
 
       const authAttempts = new Map()
-      const whitelistFn = config?.whitelist || _def_whitelist
 
       app.use(async (ctx, next) => {
         if (
@@ -168,8 +240,13 @@ function init_rate_limit_middleware(app, config, authPaths = []) {
             }
             authAttempts.set(ip, { count: 1, resetAt: now + authDuration })
           } else if (entry.count >= authMax) {
+            const retryAfter = Math.ceil((entry.resetAt - now) / 1000)
+            const safePath = sanitize_log_str(ctx.path || "/", 200)
+            ctx.miolo.logger.warn(
+              `[ratelimit][auth] Brute-force rate limit exceeded (429) for ${magenta(ip)} on ${ctx.method} ${safePath} (retry in ${retryAfter}s)`
+            )
             ctx.status = 429
-            ctx.set("Retry-After", String(Math.ceil((entry.resetAt - now) / 1000)))
+            ctx.set("Retry-After", String(retryAfter))
             ctx.body = {
               ok: false,
               error: authCfg?.errorMessage || "Too many authentication attempts"
