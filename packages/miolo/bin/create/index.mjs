@@ -127,7 +127,8 @@ export default async function create(appName, options = {}) {
     console.log("[miolo] ✅ App created successfully!")
     console.log("[miolo] To get started:")
     console.log(`  cd ${dest}`)
-    console.log("  npm run dev")
+    console.log("  npm run dev        # local")
+    console.log("  ./run.sh dev       # docker (no local Node/Postgres/Redis required)")
   } catch (error) {
     console.error("[miolo] Error creating app:", error.message)
     throw error

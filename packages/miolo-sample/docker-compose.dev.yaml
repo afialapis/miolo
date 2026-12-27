@@ -1,6 +1,8 @@
 # Development override used automatically by:
 #   ./run.sh dev docker
 #   ./run.sh deb docker
+#   ./run.sh build docker
+#   ./run.sh lint docker / ./run.sh lint:fix docker
 #   ./run.sh start docker dev
 
 services:
@@ -14,6 +16,8 @@ services:
       - "127.0.0.1:${MIOLO_DEV_PORT:-7001}:${MIOLO_DEV_PORT:-7001}"
       - "127.0.0.1:${MIOLO_DEBUG_PORT:-9230}:9230"
     volumes:
+      - ./src:/miolo-sample/src
+      - ./biome.json:/miolo-sample/biome.json:ro
       - ./jsconfig.json:/miolo-sample/jsconfig.json:ro
     environment:
       NODE_ENV: development

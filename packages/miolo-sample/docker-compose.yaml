@@ -1,27 +1,27 @@
 # Usage (from project root):
-#   ./run.sh start docker prod
 #   ./run.sh dev docker
-# Ensure MIOLO_DB_PASSWORD and MIOLO_REDIS_PASSWORD are set in .env before starting.
+#   ./run.sh build docker
+#   ./run.sh start docker prod
+#
+# Portable base configuration (Linux / macOS / Windows).
+# Linux production server mounts and external reverse-proxy network live in docker-compose.prod.yaml.
+# Development ports, DB auto-init, and writable src/ live in docker-compose.dev.yaml.
 
 services:
   redis:
     # Redis info
-    #  Important! Disallow external access: "127.0.0.1:6379"
+    #  Internal only (no host port published; reachable only inside this app's internal network)
     #  Customize persistence: "--save 60 1"
     #    Info: https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/
     #  Ensure No-Replica mode: "--replicaof no one --maxmemory-policy noeviction"
     #    Info: https://awstip.com/fixing-intermittent-read-only-replica-issues-in-redis-with-docker-compose-2ae7c3821be8
     image: redis:7-alpine
-    container_name: redis
+    container_name: miolo-sample-redis
     restart: "unless-stopped"
-    ports:
-      - "127.0.0.1:${MIOLO_REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     networks:
-      - afialapis-app-network
+      - internal
     environment:
       MIOLO_REDIS_PASSWORD: ${MIOLO_REDIS_PASSWORD:?Set MIOLO_REDIS_PASSWORD in .env}
     command:
@@ -38,21 +38,17 @@ services:
 
   postgres:
     # Postgres info
-    #  Important! Disallow external access: "127.0.0.1:5432"
+    #  Internal only (no host port published; reachable only inside this app's internal network)
     #  Important! PGDATA needs to point to a subfolder
     #    Info: https://hub.docker.com/_/postgres
     image: postgres:17-alpine
-    container_name: postgres
+    container_name: miolo-sample-postgres
     restart: "unless-stopped"
     #shm_size: 1gb
-    ports:
-      - "127.0.0.1:${MIOLO_DB_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     networks:
-      - afialapis-app-network
+      - internal
     environment:
       POSTGRES_USER: ${MIOLO_DB_USER:-postgres}
       POSTGRES_PASSWORD: ${MIOLO_DB_PASSWORD:?Set MIOLO_DB_PASSWORD in .env}
@@ -78,12 +74,6 @@ services:
       - ./package.json:/miolo-sample/package.json:ro
       - ./.env:/miolo-sample/.env:ro
       - miolo_node_modules:/miolo-sample/node_modules
-      - /var/ipsum:/var/ipsum
-      - /var/lib/GeoIP:/var/lib/GeoIP:ro
-      - /var/log/afialapis:/var/log/afialapis
-      #- /var/run/sendmail:/var/run/sendmail
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     expose:
       - "8001"
     depends_on:
@@ -92,7 +82,8 @@ services:
       postgres:
         condition: service_healthy
     networks:
-      - afialapis-app-network
+      - internal
+      - default
     environment:
       NODE_ENV: production
       IS_DOCKER: "true"
@@ -107,8 +98,8 @@ services:
       /usr/bin/tail -f /dev/null # keep container alive
 
 networks:
-  afialapis-app-network:
-    external: true
+  internal:
+    internal: true
 
 volumes:
   redis_data:

@@ -10,7 +10,7 @@ Mandatory security practices for every application built with `miolo`.
 ## 1. Static File Serving (`src/server/miolo/http.mjs`)
 
 - **ONLY** mount `"/build/cli": root("build/cli")`, `"/static": root("src/static")`, and `"/": root("src/static/public")`.
-- **NEVER** mount `"/build": root("build")` or parent directories — doing so exposes server bundles (`build/server/*.mjs`) publicly.
+- **NEVER** mount `"/build": root("build")` or parent directories — doing so exposes server/SSR bundles (`build/server/entry-server.js`) publicly.
 
 ## 2. Authentication, Passwords & Sessions
 
@@ -52,4 +52,4 @@ Mandatory security practices for every application built with `miolo`.
   - `MIOLO_MAILER_PORT=587` and `MIOLO_MAILER_TLS_REJECT_UNAUTHORIZED=true` (default)
   - `MIOLO_REDIS_PASSWORD` & `MIOLO_DB_PASSWORD` set to strong random values
 - **Rate limits:** Miolo protects `POST /login` automatically; add extra unauthenticated POST routes (like `/api/user/forgot` and `/api/user/reset-password`) to `http.ratelimit.auth.paths`.
-- **Docker:** Run containers as non-root `USER node`, pin `postgres:17-alpine` and `redis:7-alpine` with `--requirepass`, pass `--env-file ../.env` to `docker compose`, drop capabilities (`cap_drop: [ALL]`, `no-new-privileges:true`), and mount only required directories (`src:ro`, `.env:ro`, `package.json:ro` — never mount `.git/`, `docker/`, or `db/`).
+- **Docker:** Keep `Dockerfile`, `docker-compose.yaml`, `docker-compose.dev.yaml`, `docker-compose.prod.yaml`, and `run.sh` in the project root. Run containers as non-root `USER node`, isolate per-app `postgres:17-alpine` and `redis:7-alpine` (`--requirepass`) on a private `internal: true` network with no host ports, drop capabilities (`cap_drop: [ALL]`, `no-new-privileges:true`), pass `--env-file .env`, and in production mount only required paths (`src:ro`, `.env:ro`, `package.json:ro` — never mount `.git/` or `db/` in prod, and never run `miolo build` in production).

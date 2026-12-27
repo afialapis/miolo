@@ -45,6 +45,7 @@ const filesToCopy = [
   { src: "Dockerfile", dest: "Dockerfile" },
   { src: "docker-compose.yaml", dest: "docker-compose.yaml" },
   { src: "docker-compose.dev.yaml", dest: "docker-compose.dev.yaml" },
+  { src: "docker-compose.prod.yaml", dest: "docker-compose.prod.yaml" },
   { src: "run.sh", dest: "run.sh" }
   //{ src: 'vite.config.mjs', dest: 'vite.config.mjs' }
 ]

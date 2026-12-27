@@ -23,7 +23,8 @@ const TEXT_EXTENSIONS = [
   ".txt",
   ".gitignore",
   ".editorconfig",
-  ".sh"
+  ".sh",
+  ".sql"
 ]
 
 // Files and directories to exclude from copying
@@ -54,6 +55,17 @@ export function shouldExclude(itemPath) {
  */
 export function transformContent(content, appName) {
   return content.replace(/miolo-sample/g, appName)
+}
+
+function _hashSeedPassword(password) {
+  const N = 32768
+  const r = 8
+  const p = 1
+  const keyLen = 64
+  const salt = crypto.randomBytes(16).toString("hex")
+  const maxmem = Math.max(64 * 1024 * 1024, 256 * N * r)
+  const derived = crypto.scryptSync(password, salt, keyLen, { N, r, p, maxmem })
+  return `scrypt$${N}$${r}$${p}$${salt}$${derived.toString("hex")}`
 }
 
 /**
@@ -112,6 +124,11 @@ export function copyDirectory(src, dest, appName, options = {}) {
           content = transformPackageJson(content, appName)
         } else {
           content = transformContent(content, appName)
+          if (item === "01_users.sql") {
+            content = content.replace(/scrypt\$\d+\$\d+\$\d+\$[0-9a-f]+\$[0-9a-f]+/i, () =>
+              _hashSeedPassword(appName)
+            )
+          }
           if (item === ".env" || item.startsWith(".env.")) {
             const genSecret = () => crypto.randomBytes(32).toString("hex")
             content = content
@@ -171,6 +188,11 @@ export function copyTemplate(sourcePath, destPath, appName, options = {}) {
           content = transformPackageJson(content, appName)
         } else {
           content = transformContent(content, appName)
+          if (item === "01_users.sql") {
+            content = content.replace(/scrypt\$\d+\$\d+\$\d+\$[0-9a-f]+\$[0-9a-f]+/i, () =>
+              _hashSeedPassword(appName)
+            )
+          }
           if (item === ".env" || item.startsWith(".env.")) {
             const genSecret = () => crypto.randomBytes(32).toString("hex")
             content = content

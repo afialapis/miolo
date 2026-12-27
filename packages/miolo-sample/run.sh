@@ -12,6 +12,9 @@ Usage: ./run.sh <action> [target] [env] [container_name]
 Actions:
   dev       Run development server (npx miolo dev)
   deb       Run development server with Node inspector (npx miolo deb)
+  build     Build client + SSR bundles (npx miolo build)
+  lint      Run Biome linter (npx biome check ./src)
+  lint:fix  Run Biome linter with --write
   start     Start server (prod: npx miolo start, dev: npx miolo dev)
   stop      Stop server (and container when target=docker)
   restart   Restart server
@@ -20,20 +23,22 @@ Actions:
   logs|log  Follow application logs
 
 Targets:
-  local     Run directly on the host (default for: dev, deb)
-  docker    Run inside Docker Compose (default for: start, stop, restart, reset, logs)
+  docker    Run inside Docker Compose (default for all actions)
+  local     Run directly on the host
 
 Environments:
-  dev       Development mode (default for: dev, deb)
+  dev       Development mode (default for: dev, deb, build, lint, lint:fix, db-init)
   prod      Production mode (default for: start, stop, restart, reset, logs)
 
 Examples:
+  ./run.sh dev
+  ./run.sh build
+  ./run.sh lint:fix
+  ./run.sh start
+  ./run.sh stop
+  ./run.sh reset
   ./run.sh dev local
-  ./run.sh dev docker
   ./run.sh start local prod
-  ./run.sh start docker prod
-  ./run.sh stop docker
-  ./run.sh reset docker prod
 EOF
 }
 
@@ -43,18 +48,13 @@ if [ -z "$ACTION" ] || [ "$ACTION" = "-h" ] || [ "$ACTION" = "--help" ]; then
   exit 0
 fi
 
-# Default target & env based on action
+# Default target (always docker) & env based on action
+DEFAULT_TARGET="docker"
 case "$ACTION" in
-  dev|deb)
-    DEFAULT_TARGET="local"
-    DEFAULT_ENV="dev"
-    ;;
-  db-init)
-    DEFAULT_TARGET="docker"
+  dev|deb|build|lint|lint:fix|db-init)
     DEFAULT_ENV="dev"
     ;;
   start|stop|restart|reset|logs|log)
-    DEFAULT_TARGET="docker"
     DEFAULT_ENV="prod"
     ;;
   *)
@@ -116,6 +116,15 @@ run_local() {
     deb)
       NODE_ENV=development exec npx miolo deb
       ;;
+    build)
+      npx miolo build
+      ;;
+    lint)
+      npx biome check ./src --reporter=github
+      ;;
+    lint:fix)
+      npx biome check --write ./src --reporter=github
+      ;;
     start)
       run_local_logged start
       ;;
@@ -151,13 +160,15 @@ run_local() {
 DOCKER_NETWORK="${MIOLO_DOCKER_NETWORK:-afialapis-app-network}"
 DEFAULT_DEV_REDIS_PASSWORD="miolo-dev-redis-pass"
 DEFAULT_DEV_DB_PASSWORD="postgres"
-DEFAULT_DEV_REDIS_HOST_PORT="6380"
-DEFAULT_DEV_DB_HOST_PORT="5433"
 
 IS_MONOREPO="false"
 COMPOSE_FILES=(-f "$PROJECT_DIR/docker-compose.yaml")
-if [ "$ENV_MODE" = "dev" ] && [ -f "$PROJECT_DIR/docker-compose.dev.yaml" ]; then
-  COMPOSE_FILES+=(-f "$PROJECT_DIR/docker-compose.dev.yaml")
+if [ "$ACTION" != "stop" ] && [ "$ACTION" != "logs" ]; then
+  if [ "$ENV_MODE" = "dev" ] && [ -f "$PROJECT_DIR/docker-compose.dev.yaml" ]; then
+    COMPOSE_FILES+=(-f "$PROJECT_DIR/docker-compose.dev.yaml")
+  elif [ "$ENV_MODE" = "prod" ] && [ -f "$PROJECT_DIR/docker-compose.prod.yaml" ]; then
+    COMPOSE_FILES+=(-f "$PROJECT_DIR/docker-compose.prod.yaml")
+  fi
 fi
 if [ -f "$PROJECT_DIR/docker-compose.monorepo.yaml" ]; then
   IS_MONOREPO="true"
@@ -243,17 +254,6 @@ docker_preflight() {
     fi
   fi
 
-  if [ "$ENV_MODE" = "dev" ]; then
-    # Use non-standard host ports in dev by default so local Redis/Postgres (6379/5432) never collide.
-    # Inside Docker, services still communicate over the standard ports (redis:6379, postgres:5432).
-    if [ -z "$(read_env_var MIOLO_REDIS_HOST_PORT)" ]; then
-      export MIOLO_REDIS_HOST_PORT="$DEFAULT_DEV_REDIS_HOST_PORT"
-    fi
-    if [ -z "$(read_env_var MIOLO_DB_HOST_PORT)" ]; then
-      export MIOLO_DB_HOST_PORT="$DEFAULT_DEV_DB_HOST_PORT"
-    fi
-  fi
-
   if [ "$ENV_MODE" = "prod" ] && [ "$ACTION" != "stop" ] && [ "$ACTION" != "logs" ]; then
     if [ -z "$session_secret" ] || [ "$session_secret" = "00000000-0000-0000-0000-000000000000" ] || [ "${#session_secret}" -lt 32 ]; then
       errors+=("MIOLO_SESSION_SECRET is missing or insecure in .env (generate with: openssl rand -hex 32)")
@@ -268,9 +268,9 @@ docker_preflight() {
     exit 1
   fi
 
-  # 4. External Docker network (create automatically if missing when starting/building)
+  # 4. External Docker network (only needed in prod for NGINX reverse proxy) & build dir
   if [ "$ACTION" != "stop" ] && [ "$ACTION" != "logs" ]; then
-    if ! docker network inspect "$DOCKER_NETWORK" >/dev/null 2>&1; then
+    if [ "$ENV_MODE" = "prod" ] && ! docker network inspect "$DOCKER_NETWORK" >/dev/null 2>&1; then
       echo "[$CONTAINER_NAME][preflight] Docker network '$DOCKER_NETWORK' not found. Creating it..."
       if ! docker network create "$DOCKER_NETWORK" >/dev/null; then
         echo "[$CONTAINER_NAME][preflight] Failed to create Docker network '$DOCKER_NETWORK'." >&2
@@ -317,6 +317,10 @@ ensure_docker_deps() {
   local needs_install="false"
   if ! dc exec -T "$CONTAINER_NAME" test -x node_modules/.bin/miolo 2>/dev/null \
     || ! dc exec -T "$CONTAINER_NAME" test -f node_modules/.package-lock.json 2>/dev/null; then
+    needs_install="true"
+  elif [ "$ENV_MODE" = "dev" ] \
+    && ! dc exec -T "$CONTAINER_NAME" test -x node_modules/.bin/biome 2>/dev/null; then
+    # Previous prod install omitted devDependencies; reinstall under NODE_ENV=development
     needs_install="true"
   elif [ "$IS_MONOREPO" = "true" ] && dc exec -T "$CONTAINER_NAME" test -L node_modules/miolo 2>/dev/null; then
     # Replace stale file: symlink left from a non---install-links install
@@ -426,6 +430,22 @@ run_docker() {
       ensure_docker_deps
       echo "[$CONTAINER_NAME] Starting app in debug mode..."
       docker_exec_interactive npx miolo deb
+      ;;
+    build)
+      ensure_container_up
+      ensure_docker_deps
+      echo "[$CONTAINER_NAME] Building client + SSR inside container..."
+      dc exec -T -e NODE_ENV=development "$CONTAINER_NAME" npx miolo build
+      ;;
+    lint)
+      ensure_container_up
+      ensure_docker_deps
+      dc exec -T "$CONTAINER_NAME" npx biome check ./src --reporter=github
+      ;;
+    lint:fix)
+      ensure_container_up
+      ensure_docker_deps
+      dc exec -T "$CONTAINER_NAME" npx biome check --write ./src --reporter=github
       ;;
     db-init)
       ensure_postgres_up

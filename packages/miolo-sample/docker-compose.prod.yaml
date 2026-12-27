@@ -1,0 +1,33 @@
+# Production Linux server override used automatically by:
+#   ./run.sh start docker prod
+#   ./run.sh restart docker prod
+#   ./run.sh reset docker prod
+#
+# Adds Linux host mounts (IPsum, GeoIP, shared logs, timezone) and attaches the
+# app container to the external reverse-proxy network (NGINX).
+
+services:
+  redis:
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+
+  postgres:
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+
+  miolo-sample:
+    volumes:
+      - /var/ipsum:/var/ipsum
+      - /var/lib/GeoIP:/var/lib/GeoIP:ro
+      - /var/log/afialapis:/var/log/afialapis
+      #- /var/run/sendmail:/var/run/sendmail
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+    networks:
+      - afialapis-app-network
+
+networks:
+  afialapis-app-network:
+    external: true
