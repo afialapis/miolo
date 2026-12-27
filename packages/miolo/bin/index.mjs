@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import path from "node:path"
 import yargs from "yargs-parser"
 import { init_env_config } from "../src/config/env.mjs"
 
@@ -22,12 +21,27 @@ async function main() {
       return
     }
 
+    // Capture caller NODE_ENV before forcing production defaults for CLI commands
+    const initialNodeEnv = process.env.NODE_ENV
+
     // Init env for other commands
     process.env.NODE_ENV = "production"
     init_env_config()
 
     // Init vars
     const appName = args["app-name"] || process.env.MIOLO_NAME || "miolo"
+
+    const guardProdBuild = (cmd) => {
+      if (initialNodeEnv === "production" && !args.force) {
+        console.error(
+          `[${appName}][${cmd}] Refusing to run build in production (NODE_ENV=production).`
+        )
+        console.error(
+          `[${appName}][${cmd}] Build/client packages live in devDependencies. Run the build in development/CI and deploy build/, or pass --force to override.`
+        )
+        process.exit(1)
+      }
+    }
     const cliEntry =
       args["cli-entry"] || process.env.MIOLO_BUILD_CLIENT_ENTRY || "./src/cli/entry-cli.jsx"
     const cliDest = args["cli-dest"] || process.env.MIOLO_BUILD_CLIENT_DEST || "./build/cli"
@@ -39,15 +53,8 @@ async function main() {
       args["server-entry"] || process.env.MIOLO_BUILD_SERVER_ENTRY || "./src/server/server.mjs"
     const configEntry =
       args["config-entry"] || process.env.MIOLO_BUILD_CONFIG_ENTRY || "./src/server/config.mjs"
-    const srvDest = args["server-dest"] || process.env.MIOLO_BUILD_SERVER_DEST || "./build/server"
-    const srvExt = args["server-ext"] || process.env.MIOLO_BUILD_SERVER_EXT || "node.bundle.mjs"
     const ssrEntry = args["ssr-entry"] || process.env.MIOLO_BUILD_SERVER_SSR_ENTRY
     const ssrDest = args["ssr-dest"] || process.env.MIOLO_BUILD_SERVER_DEST || "./build/server"
-    const binDest = args["bin-dest"] || "./build/bin"
-    const binEntry = args["bin-entry"]
-    const binName =
-      args["bin-name"] || (binEntry ? path.basename(binEntry, path.extname(binEntry)) : "")
-    const binExt = args["bin-ext"] || "node.bundle.mjs"
 
     switch (command) {
       case "dev": {
@@ -64,7 +71,8 @@ async function main() {
         break
       }
 
-      case "build-cli": {
+      case "build": {
+        guardProdBuild(command)
         const buildCliHandler = (await import("./build/build_cli.mjs")).default
         await buildCliHandler(
           appName,
@@ -76,18 +84,6 @@ async function main() {
           ssrEntry,
           ssrDest
         )
-        break
-      }
-
-      case "build-server": {
-        const buildServerHandler = (await import("./build/build_server.mjs")).default
-        await buildServerHandler(appName, srvEntry, configEntry, srvDest, srvExt)
-        break
-      }
-
-      case "build-bin": {
-        const buildHandler = (await import("./build/build_bin.mjs")).default
-        await buildHandler(appName, binEntry, binDest, binName, binExt)
         break
       }
 
@@ -109,17 +105,9 @@ async function main() {
         break
       }
 
-      case "create-bin": {
-        const createHandler = (await import("./prod-bin/create-bin.mjs")).default
-        await createHandler(appName, srvDest, srvExt)
-        break
-      }
-
       default:
         console.error(`[miolo] Unknown command: ${command}`)
-        console.log(
-          "[miolo] Available commands: create, dev, deb, build-cli, build-server, build-bin, start, stop, restart, create-bin"
-        )
+        console.log("[miolo] Available commands: create, dev, deb, build, start, stop, restart")
         process.exit(1)
     }
   } catch (error) {

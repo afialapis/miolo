@@ -1,6 +1,7 @@
-# Usage (from docker/ directory):
-#   docker compose --env-file ../.env up -d
-# Ensure MIOLO_DB_PASSWORD and MIOLO_REDIS_PASSWORD are set in ../.env before starting.
+# Usage (from project root):
+#   ./run.sh start docker prod
+#   ./run.sh dev docker
+# Ensure MIOLO_DB_PASSWORD and MIOLO_REDIS_PASSWORD are set in .env before starting.
 
 services:
   redis:
@@ -14,7 +15,7 @@ services:
     container_name: redis
     restart: "unless-stopped"
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${MIOLO_REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
       - /etc/localtime:/etc/localtime:ro
@@ -45,7 +46,7 @@ services:
     restart: "unless-stopped"
     #shm_size: 1gb
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${MIOLO_DB_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - /etc/localtime:/etc/localtime:ro
@@ -67,15 +68,15 @@ services:
 
   miolo-sample:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile
+      context: .
+      dockerfile: Dockerfile
     container_name: miolo-sample
     working_dir: /miolo-sample
     volumes:
-      - ../src:/miolo-sample/src:ro
-      - ../build:/miolo-sample/build
-      - ../package.json:/miolo-sample/package.json:ro
-      - ../.env:/miolo-sample/.env:ro
+      - ./src:/miolo-sample/src:ro
+      - ./build:/miolo-sample/build
+      - ./package.json:/miolo-sample/package.json:ro
+      - ./.env:/miolo-sample/.env:ro
       - miolo_node_modules:/miolo-sample/node_modules
       - /var/ipsum:/var/ipsum
       - /var/lib/GeoIP:/var/lib/GeoIP:ro

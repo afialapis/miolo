@@ -1,4 +1,5 @@
 ---
+
 name: miolo-app-arch
 description: Standard architecture patterns for miolo applications. Use when creating, modifying, or reviewing miolo applications to ensure proper project structure, directory organization, and file placement following miolo conventions established in miolo-sample.
 ---
@@ -44,10 +45,7 @@ Standard npm scripts for miolo development and deployment:
     "lint:types": "tsc -p jsconfig.json --noEmit",
     "dev": "npx miolo dev",
     "deb": "npx miolo deb",
-    "create-bin": "npx miolo create-bin",
-    "build": "rm -fr build/cli/* build/server/* && npx miolo build-cli",
-    "build-cli": "rm -fr build/cli/* build/server/* && npx miolo build-cli",
-    "build-server": "npx miolo build-server && npm run create-bin",
+    "build": "rm -fr build/cli/* build/server/* && npx miolo build",
     "start": "npx miolo start",
     "stop": "npx miolo stop",
     "restart": "npx miolo restart"
@@ -96,6 +94,7 @@ Do **not** duplicate these utilities per app — import them directly from `"mio
 ### docker/
 
 Hardened Docker deployment configuration:
+
 - `Dockerfile` — Minimal `node:24-alpine` image running as non-root `USER node`.
 - `docker-compose.yaml` — `postgres:17-alpine`, `redis:7-alpine` with `--requirepass`, scoped mounts (`src:ro`, `.env:ro`, `package.json:ro`, named `miolo_node_modules`), `cap_drop: [ALL]`, `no-new-privileges:true`, and healthchecks.
 - `start.sh`, `stop.sh`, `restart.sh`, `reset.sh`, `log.sh` — Pass `--env-file ../.env` to `docker compose`.
@@ -103,12 +102,14 @@ Hardened Docker deployment configuration:
 ### db/
 
 Database initialization scripts:
+
 - `init.sh` — Database creation and setup script.
 - `sql/` — SQL migration files executed in alphabetical order.
 
 ### build/
 
 Production build output (generated, not versioned):
+
 - `cli/` — Client assets served statically at `/build/cli`.
 - `server/` — Server bundles (**NEVER** mount `build/` as static — only `"/build/cli": root("build/cli")`!).
 
@@ -138,6 +139,7 @@ src/cli/
 ```
 
 **Rules:**
+
 - Mount `DataProvider` inside `Index.jsx` **only when `authenticated` is true** so unauthenticated visits do not fire `401` API requests.
 - Use `useSessionContext()` / `fetcher` / `useSsrData()` instead of raw `fetch()`.
 
@@ -183,6 +185,7 @@ src/server/
 ```
 
 **Rules:**
+
 - **`io/db/`**: Strictly database operations; wrap with Joi schemas (`with_miolo_input_schema`); prefix `db_`; scope queries by `ctx.session.user.id`.
 - **`io/cache/`**: Caching layer between DB and routes; prefix `ch_`; scope cache keys by user (`todos:user:${uid}`) and invalidate with `ctx.miolo.ssr.invalidate`.
 - **`routes/`**: HTTP handlers only; prefix `r_`; validate inputs/outputs with Joi and return `{ ok, data }` or `{ ok, error }`.

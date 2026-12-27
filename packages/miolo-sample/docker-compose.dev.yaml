@@ -1,0 +1,21 @@
+# Development override used automatically by:
+#   ./run.sh dev docker
+#   ./run.sh deb docker
+#   ./run.sh start docker dev
+
+services:
+  postgres:
+    volumes:
+      - ./db/sql:/docker-entrypoint-initdb.d:ro
+
+  miolo-sample:
+    ports:
+      - "127.0.0.1:${MIOLO_PORT:-8001}:${MIOLO_PORT:-8001}"
+      - "127.0.0.1:${MIOLO_DEV_PORT:-7001}:${MIOLO_DEV_PORT:-7001}"
+      - "127.0.0.1:${MIOLO_DEBUG_PORT:-9230}:9230"
+    volumes:
+      - ./jsconfig.json:/miolo-sample/jsconfig.json:ro
+    environment:
+      NODE_ENV: development
+      MIOLO_REDIS_PASSWORD: ${MIOLO_REDIS_PASSWORD}
+      MIOLO_DB_PASSWORD: ${MIOLO_DB_PASSWORD}

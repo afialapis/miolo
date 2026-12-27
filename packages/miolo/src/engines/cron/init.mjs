@@ -11,12 +11,12 @@ export function init_cron_job(miolo, config) {
 
   const name = config?.name || onTickName
 
-  const job = new CronJob(
+  const job = CronJob.from({
     // cronTime
-    config?.cronTime || "*/5 * * * *",
+    cronTime: config?.cronTime || "*/5 * * * *",
 
     // onTick(miolo, onComplete)
-    async (onComplete) => {
+    onTick: async (onComplete) => {
       try {
         logger.silly(`[cron][Custom Job ${cyan(name)}] ${green_bold("ticks!")}`)
         await config.onTick(miolo, onComplete)
@@ -27,7 +27,7 @@ export function init_cron_job(miolo, config) {
     },
 
     // onComplete(miolo)
-    async () => {
+    onComplete: async () => {
       logger.silly(`[cron][Custom Job ${cyan(name)}] ${green_bold("completed!")}`)
       if (config?.onComplete) {
         try {
@@ -40,13 +40,13 @@ export function init_cron_job(miolo, config) {
     },
 
     // Do not start yet
-    false,
+    start: false,
 
-    config?.timezone || "Europe/Madrid"
+    timeZone: config?.timezone || "Europe/Madrid"
     // config?.context || null,
     // config?.runOnInit || null,
     // config?.utcOffset || null,
     // config?.unrefTimeout || null,
-  )
+  })
   return job
 }

@@ -25,7 +25,7 @@ INSERT INTO account
   (username, password, name, email) 
 VALUES 
   ('miolo-sample@miolo-sample.com',
-   '3dc91ce0dd374a6daf9ccaa4f64c5e0972eb2e7c9857a6aa524174897c0f7c55a3853e696ef8b4c3156f5fd39d65a49496a929f278ae96577e948fb85546e222', 
+   'scrypt$32768$8$1$70bb83829ccda18e6c058948aa30dc7e$f8dd28e16be698011a244ccd2e33aff8031aed3079dc25334ed7b1314e4ba97c7ea76e2d2107e09dcd21a0ecc2992bdd7854abab7fc48c8faa539efd3b5591a8', 
    'miolo-sample', 
    'miolo-sample@miolo-sample.com')
 ;

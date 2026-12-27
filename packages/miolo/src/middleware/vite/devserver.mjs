@@ -14,16 +14,28 @@ export async function init_vite_dev_server_middleware(app, viteConfig) {
     // const tailwindConfig = await import(tailwindConfigPath)
 
     const serverConfig = viteConfig?.server || {}
+    const watchConfig = viteConfig?.watch || viteConfig?.vite?.watch || {}
     delete viteConfig?.server
+    delete viteConfig?.watch
+
+    const httpPort = Number(process.env?.MIOLO_PORT || 8001)
+    const devPort = Number(process.env?.MIOLO_DEV_PORT || httpPort - 1000)
 
     vite = await createServer({
       server: {
         middlewareMode: true,
-        port: process.env?.MIOLO_PORT || 8001,
+        host: process.env?.IS_DOCKER === "true" ? "0.0.0.0" : undefined,
+        port: httpPort,
         hmr: {
-          port: process.env?.MIOLO_DEV_PORT || (process.env?.MIOLO_PORT || 8001) - 1000
+          port: devPort
         },
-
+        watch: {
+          // During tests (and in Docker bind mounts) chokidar can miss rapid
+          // change events, so enforce polling for consistency
+          usePolling: true,
+          interval: 100,
+          ...watchConfig
+        },
         ...serverConfig
       },
       appType: "custom",
@@ -41,14 +53,7 @@ export async function init_vite_dev_server_middleware(app, viteConfig) {
       ...(viteConfig || {}),
       //
       base: viteConfig?.base || "/",
-      root: viteConfig?.root || process.cwd(),
-      watch: {
-        // During tests we edit the files too fast and sometimes chokidar
-        // misses change events, so enforce polling for consistency
-        usePolling: true,
-        interval: 100,
-        ...(viteConfig?.vite?.watch || {})
-      }
+      root: viteConfig?.root || process.cwd()
     })
 
     app.use(koaConnect(vite.middlewares))

@@ -1,6 +1,6 @@
 {
   "name": "miolo-react",
-  "version": "3.0.0-beta.245",
+  "version": "3.0.0-beta.246",
   "description": "React utils for miolo",
   "author": "Donato Lorenzo <donato@afialapis.com>",
   "contributors": [
@@ -33,7 +33,7 @@
   },
   "dependencies": {
     "idb-keyval": "^6.3.0",
-    "miolo-cli": "../miolo-cli"
+    "miolo-cli": "file:../miolo-cli"
   },
   "peerDependencies": {
     "react": "^19.2.7",

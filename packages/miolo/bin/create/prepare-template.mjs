@@ -42,7 +42,10 @@ const filesToCopy = [
   { src: "jsconfig.json", dest: "jsconfig.json" },
   { src: "package.json", dest: "package.json" },
   { src: "biome.json", dest: "biome.json" },
-  { src: "postcss.config.js", dest: "postcss.config.js" }
+  { src: "Dockerfile", dest: "Dockerfile" },
+  { src: "docker-compose.yaml", dest: "docker-compose.yaml" },
+  { src: "docker-compose.dev.yaml", dest: "docker-compose.dev.yaml" },
+  { src: "run.sh", dest: "run.sh" }
   //{ src: 'vite.config.mjs', dest: 'vite.config.mjs' }
 ]
 
@@ -52,7 +55,26 @@ for (const { src, dest } of filesToCopy) {
   const destFile = path.join(templatePath, dest)
 
   if (fs.existsSync(srcFile)) {
-    fs.copyFileSync(srcFile, destFile)
+    if (dest === ".env" || dest.startsWith(".env.")) {
+      let envContent = fs.readFileSync(srcFile, "utf8")
+      envContent = envContent
+        .replace(
+          /^MIOLO_SESSION_SECRET=.*$/m,
+          "MIOLO_SESSION_SECRET=00000000-0000-0000-0000-000000000000"
+        )
+        .replace(
+          /^MIOLO_SESSION_SALT=.*$/m,
+          "MIOLO_SESSION_SALT=00000000-0000-0000-0000-000000000000"
+        )
+      fs.writeFileSync(destFile, envContent, "utf8")
+    } else {
+      fs.copyFileSync(srcFile, destFile)
+    }
+    if (dest.endsWith(".sh")) {
+      try {
+        fs.chmodSync(destFile, 0o755)
+      } catch (_error) {}
+    }
     console.log(`[prepare-template]   ✓ Copied ${src}${src !== dest ? ` → ${dest}` : ""}`)
   } else {
     console.warn(`[prepare-template]   ⚠ File not found: ${src}`)
@@ -60,7 +82,7 @@ for (const { src, dest } of filesToCopy) {
 }
 
 // Copy directories
-const dirsToCopy = ["src", "docker", "db"]
+const dirsToCopy = ["src", "db"]
 
 for (const dir of dirsToCopy) {
   const srcDir = path.join(mioloSamplePath, dir)

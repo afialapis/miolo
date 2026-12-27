@@ -1,0 +1,17 @@
+# Monorepo-only override for miolo-sample (not copied to miolo create templates).
+# Mounts sibling workspace packages read-only so `npm i --install-links` can install
+# file:../miolo* packages along with all of their transitive dependencies inside Docker.
+
+services:
+  miolo-sample:
+    volumes:
+      - ../miolo/package.json:/miolo/package.json:ro
+      - ../miolo/src:/miolo/src:ro
+      - ../miolo/bin:/miolo/bin:ro
+      - ../miolo-cli/package.json:/miolo-cli/package.json:ro
+      - ../miolo-cli/src:/miolo-cli/src:ro
+      - ../miolo-model/package.json:/miolo-model/package.json:ro
+      - ../miolo-model/src:/miolo-model/src:ro
+      - ../miolo-model/bin:/miolo-model/bin:ro
+      - ../miolo-react/package.json:/miolo-react/package.json:ro
+      - ../miolo-react/src:/miolo-react/src:ro

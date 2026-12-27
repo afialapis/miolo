@@ -30,7 +30,7 @@ export function init_env_config() {
 
   const proyEnvPath = findClosestPackageJson(process.cwd())
   const [appName, srvDest] = getInfoFromPkg(proyEnvPath)
-  const debug = process.env.DOTENVX_DEBUG === "true"
+  const debug = process.env.MIOLO_DOTENVX_DEBUG === "true" || process.env.DOTENVX_DEBUG === "true"
 
   // Load in highest-to-lowest precedence without override so real OS / Docker / K8s
   // environment variables are NEVER clobbered by on-disk .env files:

@@ -6,6 +6,7 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 let serverProcess = null
+let isShuttingDown = false
 // let retryCount = 0
 // const maxRetries = 5
 
@@ -18,16 +19,41 @@ function _isProcessRunning(pid) {
   }
 }
 
+function _shutdownDevServer(appName, signal) {
+  if (isShuttingDown) return
+  isShuttingDown = true
+
+  const pidToKill = serverProcess ? serverProcess.pid : null
+  if (!pidToKill) {
+    process.exit(0)
+  }
+
+  console.log(`[${appName}][dev] Received ${signal}. Stopping server (PID ${pidToKill})...`)
+  try {
+    process.kill(pidToKill, "SIGTERM")
+  } catch (_) {}
+
+  setTimeout(() => {
+    if (_isProcessRunning(pidToKill)) {
+      try {
+        process.kill(pidToKill, "SIGKILL")
+      } catch (_) {}
+    }
+    process.exit(0)
+  }, 2000).unref()
+}
+
 async function startDevServerProcess({ appName, debug }) {
   const serverPath = path.join(__dirname, "./dev_start.mjs")
 
   const execArgv = []
   if (debug === true) {
     const newDebugPort = process.debugPort + 1
+    const debugHost = process.env?.IS_DOCKER === "true" ? "0.0.0.0:" : ""
     console.log(
       `[${appName}][dev] Debugging enabled. Attaching debugger to child process on port ${newDebugPort}`
     )
-    execArgv.push(`--inspect=${newDebugPort}`)
+    execArgv.push(`--inspect=${debugHost}${newDebugPort}`)
   }
 
   serverProcess = fork(serverPath, [], {
@@ -41,6 +67,9 @@ async function startDevServerProcess({ appName, debug }) {
   serverProcess.on("exit", (code, args) => {
     console.log(`[${appName}][dev] Server process exited with code ${code} -  ${args}`)
     serverProcess = null
+    if (isShuttingDown) {
+      process.exit(code ?? 0)
+    }
     // Puedes implementar lógica de reintento aquí si es necesario
     //  if (code !== 0 && retryCount < maxRetries) {
     //    retryCount++
@@ -80,6 +109,9 @@ async function startDevServerProcess({ appName, debug }) {
 export default async function (appName = undefined, debug = false) {
   // Based on command line params or .env
   appName = appName || process.env.MIOLO_NAME
+
+  process.once("SIGINT", () => _shutdownDevServer(appName, "SIGINT"))
+  process.once("SIGTERM", () => _shutdownDevServer(appName, "SIGTERM"))
 
   console.log(`[${appName}][dev] Running DEV server`)
   await startDevServerProcess({ appName, debug })

@@ -27,7 +27,7 @@ const TEXT_EXTENSIONS = [
 ]
 
 // Files and directories to exclude from copying
-const EXCLUDE_PATTERNS = ["node_modules", "dist", "build", ".git"]
+const EXCLUDE_PATTERNS = ["node_modules", "dist", "build", ".git", "docker-compose.monorepo.yaml"]
 
 /**
  * Checks if a file is a text file based on extension
@@ -115,14 +115,8 @@ export function copyDirectory(src, dest, appName, options = {}) {
           if (item === ".env" || item.startsWith(".env.")) {
             const genSecret = () => crypto.randomBytes(32).toString("hex")
             content = content
-              .replace(
-                /^MIOLO_SESSION_SALT=00000000-0000-0000-0000-000000000000$/m,
-                `MIOLO_SESSION_SALT=${genSecret()}`
-              )
-              .replace(
-                /^MIOLO_SESSION_SECRET=00000000-0000-0000-0000-000000000000$/m,
-                `MIOLO_SESSION_SECRET=${genSecret()}`
-              )
+              .replace(/^MIOLO_SESSION_SALT=.*$/m, `MIOLO_SESSION_SALT=${genSecret()}`)
+              .replace(/^MIOLO_SESSION_SECRET=.*$/m, `MIOLO_SESSION_SECRET=${genSecret()}`)
           }
         }
 
@@ -180,24 +174,23 @@ export function copyTemplate(sourcePath, destPath, appName, options = {}) {
           if (item === ".env" || item.startsWith(".env.")) {
             const genSecret = () => crypto.randomBytes(32).toString("hex")
             content = content
-              .replace(
-                /^MIOLO_SESSION_SALT=00000000-0000-0000-0000-000000000000$/m,
-                `MIOLO_SESSION_SALT=${genSecret()}`
-              )
-              .replace(
-                /^MIOLO_SESSION_SECRET=00000000-0000-0000-0000-000000000000$/m,
-                `MIOLO_SESSION_SECRET=${genSecret()}`
-              )
+              .replace(/^MIOLO_SESSION_SALT=.*$/m, `MIOLO_SESSION_SALT=${genSecret()}`)
+              .replace(/^MIOLO_SESSION_SECRET=.*$/m, `MIOLO_SESSION_SECRET=${genSecret()}`)
           }
         }
 
         fs.writeFileSync(destItemPath, content, "utf8")
+        if (srcPath.endsWith(".sh")) {
+          try {
+            fs.chmodSync(destItemPath, 0o755)
+          } catch (_error) {}
+        }
       } else {
         fs.copyFileSync(srcPath, destItemPath)
       }
     } else if (stat.isDirectory()) {
-      // Copy src/, db/, docker/, and .agent/ directories
-      if (item === "src" || item === "docker" || item === "db" || item === ".agent") {
+      // Copy src/, db/, and .agent/ directories
+      if (item === "src" || item === "db" || item === ".agent") {
         copyDirectory(srcPath, destItemPath, appName, options)
       }
     }

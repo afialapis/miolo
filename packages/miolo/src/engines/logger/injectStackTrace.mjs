@@ -6,30 +6,11 @@ const injectStackTrace = format((info) => {
     const syntheticError = new Error(info.message)
     const stackLines = syntheticError.stack.split("\n")
 
-    // 1. Definimos nuestro "Ancla".
-    // Es el archivo que actúa de frontera entre tu framework y el código de negocio.
-    // Usamos una cadena parcial única para identificarlo.
-    // DEV:  'src/engines/logger/index.mjs'
-    // PROD: ''
-
-    // 2. Buscamos en qué línea del stack aparece tu wrapper
-    let wrapperIndex = stackLines.findIndex((line) => line.includes("src/engines/logger/index.mjs"))
-    if (wrapperIndex === -1) {
-      for (const [lidx, l] of stackLines.entries()) {
-        if (
-          l.includes(
-            `${process.env.MIOLO_NAME || "miolo"}.${process.env.MIOLO_BUILD_SERVER_EXT || "node.bundle.mjs"}`
-          )
-        ) {
-          const segs = ["Format.transform", "DerivedLogger"]
-          segs.forEach((seg) => {
-            if (l.includes(seg)) {
-              wrapperIndex = lidx
-            }
-          })
-        }
-      }
-    }
+    // 1. Buscamos en qué línea del stack aparece nuestro wrapper del logger
+    //    (frontera entre el framework y el código de negocio)
+    const wrapperIndex = stackLines.findIndex((line) =>
+      line.includes("src/engines/logger/index.mjs")
+    )
 
     let cleanStackLines = stackLines
 

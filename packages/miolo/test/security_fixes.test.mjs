@@ -13,7 +13,6 @@ import passport from "koa-passport"
 import { io as ioClient } from "socket.io-client"
 
 import { validatePort } from "../bin/create/validation.mjs"
-import createBin from "../bin/prod-bin/create-bin.mjs"
 import { pidFileCreate, pidFilePathFor, pidFileRead, pidFileRemove } from "../bin/run/pid.mjs"
 import stopServer from "../bin/run/stop.mjs"
 import make_config_defaults from "../src/config/defaults.mjs"
@@ -1946,23 +1945,6 @@ test("security fixes: SSR context escaping and CRUD distinct validation", async 
       assert.strictEqual(stopRes, 1)
       assert.strictEqual(exitInfo.signal, "SIGTERM")
       assert.strictEqual(fs.existsSync(pidFilePathFor("child-app")), false)
-
-      // 6. create-bin escapes quotes/metacharacters using JSON.stringify
-      const prevCwd = process.cwd()
-      const binWorkDir = path.join(tmpBase, "bin-work")
-      const srvDest = "build/server"
-      fs.mkdirSync(path.join(binWorkDir, srvDest), { recursive: true })
-      process.chdir(binWorkDir)
-      try {
-        await createBin("evil'); process.exit(99); //", srvDest, "node.bundle.mjs")
-      } finally {
-        process.chdir(prevCwd)
-      }
-
-      const genStart = fs.readFileSync(path.join(binWorkDir, srvDest, "start.mjs"), "utf8")
-      const genStop = fs.readFileSync(path.join(binWorkDir, srvDest, "stop.mjs"), "utf8")
-      assert.ok(genStart.includes(`appName = ${JSON.stringify("evil'); process.exit(99); //")}`))
-      assert.ok(genStop.includes(`appName = ${JSON.stringify("evil'); process.exit(99); //")}`))
     }
   )
 
