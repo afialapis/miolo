@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="miolo-sample"
-LOG_FILE="${MIOLO_LOG_FILE:-/var/log/${APP_NAME}.log}"
+LOG_FILE="${MIOLO_LOG_FILE:-/var/log/afialapis/${APP_NAME}.log}"
 
 usage() {
   cat <<EOF
@@ -530,8 +530,8 @@ run_docker() {
       fi
       ;;
     logs)
-      if is_container_up && dc exec -T "$CONTAINER_NAME" test -s "/var/log/${APP_NAME}.log" 2>/dev/null; then
-        dc exec "$CONTAINER_NAME" tail -f "/var/log/${APP_NAME}.log"
+      if is_container_up && dc exec -T "$CONTAINER_NAME" test -s "/var/log/afialapis/${APP_NAME}.log" 2>/dev/null; then
+        dc exec "$CONTAINER_NAME" tail -f "/var/log/afialapis/${APP_NAME}.log"
       else
         dc logs -f "$CONTAINER_NAME"
       fi
