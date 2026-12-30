@@ -313,10 +313,11 @@ function attachQueriesRoutes(router, queriesConfigs, logger) {
           if (typeof error?.status === "number" && error.status >= 400) {
             throw error
           }
-          ctx.miolo.logger.error(
-            `[router] Unexpected error on Query ${route.callback?.name} at ${url}`
-          )
-          ctx.miolo.logger.error(error)
+          const errToLog = error instanceof Error ? error : new Error(String(error))
+          const cbName = route.callback?.name || "callback"
+          ctx.miolo.logger.error(errToLog, {
+            route: `Query ${cbName} (${ctx.method} ${url})`
+          })
           ctx.status = 500
           ctx.body = {
             ok: false,

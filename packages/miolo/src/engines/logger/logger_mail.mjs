@@ -56,8 +56,11 @@ function init_logger_to_mail(config, emailer) {
 
     try {
       const prefix = sanitize_log_str(config?.name || "", 40)
+      const routePrefix = info?.route
+        ? `${sanitize_log_str(uncolor(String(info.route)), 80)} - `
+        : ""
       const subject = sanitize_log_str(
-        `${prefix} [${String(info?.level || "error").toUpperCase()}] ${title}`,
+        `${prefix} [${String(info?.level || "error").toUpperCase()}] ${routePrefix}${title}`,
         200
       )
 

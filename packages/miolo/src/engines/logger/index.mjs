@@ -41,8 +41,9 @@ const init_logger = (config, emailer, prefix = "miolo") => {
     const tm = new Date(info.timestamp)
     const ts = tm.toLocaleString(config?.format?.locale || "en")
     const sindent = "".padStart(_INDENT, " ")
+    const routePrefix = info.route ? `[${info.route}] ` : ""
     //const ts= tm.toString().substr(4, 20)
-    const log = `[${prefix}] ${lc(ts)} ${lc(LEVEL_ABBRV[info.level])} ${sindent}${info.message}`
+    const log = `[${prefix}] ${lc(ts)} ${lc(LEVEL_ABBRV[info.level])} ${sindent}${routePrefix}${info.message}`
     return info.stack ? `${log}\n${info.stack}` : log
   }
 

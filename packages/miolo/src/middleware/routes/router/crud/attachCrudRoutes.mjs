@@ -181,8 +181,10 @@ function attachCrudRoutes(router, crudConfigs, logger) {
           if (typeof error?.status === "number" && error.status >= 400) {
             throw error
           }
-          ctx.miolo.logger.error(`[router] Unexpected error on CRUD ${route.name}-${op}`)
-          ctx.miolo.logger.error(error)
+          const errToLog = error instanceof Error ? error : new Error(String(error))
+          ctx.miolo.logger.error(errToLog, {
+            route: `CRUD ${route.name}-${op} (${ctx.method} ${ctx.path})`
+          })
           ctx.status = 500
           ctx.body = {
             ok: false,
