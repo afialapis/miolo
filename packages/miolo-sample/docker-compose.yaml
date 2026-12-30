@@ -7,6 +7,8 @@
 # Linux production server mounts and external reverse-proxy network live in docker-compose.prod.yaml.
 # Development ports, DB auto-init, and writable src/ live in docker-compose.dev.yaml.
 
+name: miolo-sample
+
 services:
   redis:
     # Redis info
@@ -70,7 +72,7 @@ services:
     working_dir: /miolo-sample
     volumes:
       - ./src:/miolo-sample/src:ro
-      - ./build:/miolo-sample/build
+      - ./build:/miolo-sample/build:ro
       - ./package.json:/miolo-sample/package.json:ro
       - ./.env:/miolo-sample/.env:ro
       - miolo_node_modules:/miolo-sample/node_modules
@@ -87,7 +89,9 @@ services:
     environment:
       NODE_ENV: production
       IS_DOCKER: "true"
-      REDIS_HOST: redis
+      MIOLO_DB_DOCKER_HOST: miolo-sample-postgres
+      MIOLO_REDIS_HOSTNAME_DOCKER: miolo-sample-redis
+      REDIS_HOST: miolo-sample-redis
       REDIS_PORT: 6379
     security_opt:
       - no-new-privileges:true

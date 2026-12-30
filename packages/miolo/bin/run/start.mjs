@@ -1,5 +1,5 @@
 import path from "node:path"
-import { pidFileCreate } from "./pid.mjs"
+import { pidFileCreate, pidFileRemove } from "./pid.mjs"
 
 export default async function start(appName, srvEntry) {
   // Start server
@@ -14,5 +14,26 @@ export default async function start(appName, srvEntry) {
   const pid = pidFileCreate(appName)
   console.log(`[${appName}][start] Starting server. PID is ${pid}...`)
 
-  await server()
+  let appInstance
+  let shuttingDown = false
+  const shutdown = async (signal) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(`[${appName}][start] Received ${signal}. Shutting down...`)
+    try {
+      if (typeof appInstance?.stop === "function") {
+        await appInstance.stop()
+      }
+    } catch (err) {
+      console.error(`[${appName}][start] Error during shutdown:`, err)
+    } finally {
+      pidFileRemove(appName)
+      process.exit(0)
+    }
+  }
+
+  process.once("SIGTERM", () => shutdown("SIGTERM"))
+  process.once("SIGINT", () => shutdown("SIGINT"))
+
+  appInstance = await server()
 }

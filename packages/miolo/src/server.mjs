@@ -28,6 +28,11 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
   // Init some pieces
   const config = init_config(makeConfig)
 
+  const procTitle = process.env.MIOLO_NAME || config?.name
+  if (procTitle) {
+    process.title = procTitle
+  }
+
   // attach to app some custom miolo methods
   init_context_middleware(app, config)
 
@@ -123,6 +128,15 @@ async function miolo(makeConfig, devInit = undefined, devRender = undefined) {
       app.context.miolo.io.attach(app.http.server)
     }
     await app.cron.start()
+
+    if (
+      process.env.NODE_ENV === "production" &&
+      app.context.miolo?.emailer?.silent !== true &&
+      config?.mail?.options?.host &&
+      config.mail.options.host !== "mail.com"
+    ) {
+      app.context.miolo.emailer.verify(app.context.miolo.logger)
+    }
   }
 
   app.stop = async () => {

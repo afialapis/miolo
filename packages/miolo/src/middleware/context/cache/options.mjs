@@ -31,10 +31,30 @@ function _miolo_cacher_options_merge(def, opt, logger) {
     def?.redis?.url ||
     `${scheme}://${redis_credentials}${redis_host}:${redis_port}`
 
+  const rawPingInterval =
+    opt?.redis?.pingInterval ??
+    def?.redis?.pingInterval ??
+    (process.env?.MIOLO_REDIS_PING_INTERVAL !== undefined
+      ? Number.parseInt(process.env.MIOLO_REDIS_PING_INTERVAL, 10)
+      : 30000)
+  const pingInterval =
+    typeof rawPingInterval === "number" && Number.isFinite(rawPingInterval) && rawPingInterval > 0
+      ? rawPingInterval
+      : undefined
+
+  const redis_socket = {
+    keepAlive: true,
+    keepAliveInitialDelay: 5000,
+    ...(def?.redis?.socket || {}),
+    ...(opt?.redis?.socket || {})
+  }
+
   return {
     type: opt?.type || def?.type,
     redis: {
-      url: redis_url
+      url: redis_url,
+      ...(pingInterval ? { pingInterval } : {}),
+      socket: redis_socket
     },
     namespace: opt?.namespace || def?.namespace,
     version: opt?.version || def?.version,

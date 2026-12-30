@@ -10,17 +10,25 @@ const _logi = (logger, msg) => (logger?.info ? logger.info(msg) : console.log(ms
 const _logs = (logger, msg) => (logger?.silly ? logger.silly(msg) : console.log(msg))
 const _loge = (logger, msg) => (logger?.error ? logger.error(msg) : console.error(msg))
 
+const _format_err = (error) => {
+  if (!error) return "Unknown error"
+  const parts = [error?.code, error?.responseCode, error?.message || String(error)].filter(Boolean)
+  return parts.join(" - ")
+}
+
 export function _init_emailer_transporter({ options, defaults, silent }) {
   const nmailer = nodemailer.createTransport(options, defaults)
 
   function verify_emailer(logger = undefined) {
+    if (silent === true) {
+      return
+    }
     _logs(logger, "[emailer] Verifying...")
     nmailer.verify((error, _success) => {
       if (error) {
-        _loge(logger, "[emailer] Verifying ERROR")
-        _loge(logger, error?.message || error?.stack || error || "Unknown error")
+        _loge(logger, `[emailer] Verifying ERROR: ${_format_err(error)}`)
       } else {
-        _logs(logger, "[emailer] Verifyed OK: Server is ready to take our messages")
+        _logs(logger, "[emailer] Verified OK: Server is ready to take our messages")
       }
     })
   }
@@ -51,7 +59,7 @@ export function _init_emailer_transporter({ options, defaults, silent }) {
       } catch (error) {
         _loge(
           logger,
-          `[emailer] Error sending email: ${mail?.from || ""} => ${mail?.to || ""} (${mail?.subject || ""})`
+          `[emailer] Error sending email: ${mail?.from || ""} => ${mail?.to || ""} (${mail?.subject || ""}): ${_format_err(error)}`
         )
 
         return {
@@ -98,7 +106,7 @@ export function _init_emailer_transporter({ options, defaults, silent }) {
       } catch (error) {
         _loge(
           logger,
-          `[emailer] Error queueing email: ${mail?.from || ""} => ${mail?.to || ""} (${mail?.subject || ""})`
+          `[emailer] Error queueing email: ${mail?.from || ""} => ${mail?.to || ""} (${mail?.subject || ""}): ${_format_err(error)}`
         )
 
         return {

@@ -11,6 +11,11 @@ export async function miolo_cron(makeConfig) {
   // Init some pieces
   const config = init_config(makeConfig)
 
+  const procTitle = process.env.MIOLO_NAME || config?.name
+  if (procTitle) {
+    process.title = `${procTitle}-cron`
+  }
+
   // attach to app some custom miolo methods
   init_context_middleware(app, config)
 

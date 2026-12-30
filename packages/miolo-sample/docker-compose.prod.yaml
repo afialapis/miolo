@@ -18,6 +18,11 @@ services:
       - /etc/timezone:/etc/timezone:ro
 
   miolo-sample:
+    init: true
+    command:
+      - npx
+      - miolo
+      - start
     volumes:
       - /var/ipsum:/var/ipsum
       - /var/lib/GeoIP:/var/lib/GeoIP:ro

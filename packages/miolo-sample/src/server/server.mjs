@@ -5,6 +5,6 @@ export default async function miolo_sample_server() {
   console.log("[miolo-sample] Initing server...")
 
   const server = await miolo(makeConfig)
-  const app = await server.start()
-  return app
+  await server.start()
+  return server
 }

@@ -109,6 +109,9 @@ async function startDevServerProcess({ appName, debug }) {
 export default async function (appName = undefined, debug = false) {
   // Based on command line params or .env
   appName = appName || process.env.MIOLO_NAME
+  if (appName) {
+    process.title = `${appName}-dev`
+  }
 
   process.once("SIGINT", () => _shutdownDevServer(appName, "SIGINT"))
   process.once("SIGTERM", () => _shutdownDevServer(appName, "SIGTERM"))

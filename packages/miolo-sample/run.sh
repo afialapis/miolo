@@ -284,7 +284,7 @@ docker_preflight() {
 }
 
 dc() {
-  docker compose --env-file "$PROJECT_DIR/.env" "${COMPOSE_FILES[@]}" "$@"
+  docker compose -p "$APP_NAME" --env-file "$PROJECT_DIR/.env" "${COMPOSE_FILES[@]}" "$@"
 }
 
 is_container_up() {
@@ -310,6 +310,21 @@ docker_npm_install() {
     dc exec -T "$CONTAINER_NAME" sh -c "rm -f package-lock.json && npm i --install-links"
   else
     dc exec -T "$CONTAINER_NAME" npm i
+  fi
+}
+
+docker_npm_install_run() {
+  if [ "$IS_MONOREPO" = "true" ]; then
+    dc run --rm --no-deps "$CONTAINER_NAME" sh -c "rm -f package-lock.json && npm i --install-links"
+  else
+    dc run --rm --no-deps "$CONTAINER_NAME" npm i
+  fi
+}
+
+ensure_docker_deps_prod() {
+  if ! dc run --rm --no-deps "$CONTAINER_NAME" sh -c 'test -x node_modules/.bin/miolo && test -f node_modules/.package-lock.json' >/dev/null 2>&1; then
+    echo "[$CONTAINER_NAME] Installing production dependencies..."
+    docker_npm_install_run
   fi
 }
 
@@ -395,9 +410,6 @@ ensure_docker_db() {
 
 docker_stop_app_and_container() {
   if is_container_up; then
-    echo "[$CONTAINER_NAME] Stopping app..."
-    dc exec -T "$CONTAINER_NAME" sh -c "npx miolo stop 1>> /var/log/${APP_NAME}.log 2>&1" || true
-
     echo "[$CONTAINER_NAME] Stopping container..."
     dc stop "$CONTAINER_NAME"
   else
@@ -452,63 +464,73 @@ run_docker() {
       docker_init_db "true"
       ;;
     start)
-      if is_container_up; then
-        docker_stop_app_and_container
-      fi
-      ensure_container_up
-      ensure_docker_deps
-      echo "[$CONTAINER_NAME] Starting app in prod mode..."
-      dc exec -d "$CONTAINER_NAME" sh -c "npx miolo start 1>> /var/log/${APP_NAME}.log 2>&1"
+      ensure_docker_deps_prod
+      echo "[$CONTAINER_NAME] Starting container and app in prod mode..."
+      dc up -d "$CONTAINER_NAME"
+      wait_for_container
       ;;
     stop)
       docker_stop_app_and_container
       ;;
     restart)
-      docker_stop_app_and_container
       if [ "$ENV_MODE" = "dev" ]; then
+        docker_stop_app_and_container
         ensure_container_up
         ensure_docker_db
         ensure_docker_deps
         echo "[$CONTAINER_NAME] Starting app in dev mode..."
         docker_exec_interactive npx miolo dev
       else
-        ensure_container_up
-        ensure_docker_deps
-        echo "[$CONTAINER_NAME] Starting app in prod mode..."
-        dc exec -d "$CONTAINER_NAME" sh -c "npx miolo start 1>> /var/log/${APP_NAME}.log 2>&1"
+        ensure_docker_deps_prod
+        if is_container_up; then
+          echo "[$CONTAINER_NAME] Restarting container in prod mode..."
+          dc restart "$CONTAINER_NAME"
+        else
+          echo "[$CONTAINER_NAME] Starting container in prod mode..."
+          dc up -d "$CONTAINER_NAME"
+        fi
+        wait_for_container
       fi
       ;;
     reset)
-      if [ "$ENV_MODE" = "prod" ] && [ "${MIOLO_SKIP_PULL:-false}" != "true" ]; then
-        git pull
-      fi
-
-      if is_container_up; then
-        docker_stop_app_and_container
-      fi
-
-      echo "[$CONTAINER_NAME] Rebuilding and recreating container ($ENV_MODE)..."
-      dc up --build -d "$CONTAINER_NAME"
-      dc up --force-recreate --no-deps -d "$CONTAINER_NAME"
-      wait_for_container
-
       if [ "$ENV_MODE" = "dev" ]; then
+        if is_container_up; then
+          docker_stop_app_and_container
+        fi
+
+        echo "[$CONTAINER_NAME] Rebuilding and recreating container (dev)..."
+        dc up --build -d "$CONTAINER_NAME"
+        dc up --force-recreate --no-deps -d "$CONTAINER_NAME"
+        wait_for_container
+
         ensure_docker_db
-      fi
 
-      echo "[$CONTAINER_NAME] Installing dependencies..."
-      docker_npm_install
+        echo "[$CONTAINER_NAME] Installing dependencies..."
+        docker_npm_install
 
-      if [ "$ENV_MODE" = "dev" ]; then
         echo "[$CONTAINER_NAME] Starting app in dev mode..."
         docker_exec_interactive npx miolo dev
       else
-        echo "[$CONTAINER_NAME] Starting app in prod mode..."
-        dc exec -d "$CONTAINER_NAME" sh -c "npx miolo start 1>> /var/log/${APP_NAME}.log 2>&1"
+        if [ "${MIOLO_SKIP_PULL:-false}" != "true" ]; then
+          git pull
+        fi
+
+        if is_container_up; then
+          docker_stop_app_and_container
+        fi
+
+        echo "[$CONTAINER_NAME] Rebuilding image and installing production dependencies..."
+        dc build "$CONTAINER_NAME"
+        docker_npm_install_run
+
+        echo "[$CONTAINER_NAME] Starting services and app in prod mode..."
+        dc up -d --wait postgres redis
+        dc up -d --force-recreate --no-deps "$CONTAINER_NAME"
+        wait_for_container
       fi
       ;;
     logs)
-      if is_container_up && dc exec -T "$CONTAINER_NAME" test -f "/var/log/${APP_NAME}.log" 2>/dev/null; then
+      if is_container_up && dc exec -T "$CONTAINER_NAME" test -s "/var/log/${APP_NAME}.log" 2>/dev/null; then
         dc exec "$CONTAINER_NAME" tail -f "/var/log/${APP_NAME}.log"
       else
         dc logs -f "$CONTAINER_NAME"

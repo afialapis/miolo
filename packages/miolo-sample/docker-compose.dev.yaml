@@ -17,6 +17,7 @@ services:
       - "127.0.0.1:${MIOLO_DEBUG_PORT:-9230}:9230"
     volumes:
       - ./src:/miolo-sample/src
+      - ./build:/miolo-sample/build
       - ./biome.json:/miolo-sample/biome.json:ro
       - ./jsconfig.json:/miolo-sample/jsconfig.json:ro
     environment:

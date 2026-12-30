@@ -120,7 +120,7 @@ Hardened, per-app isolated Docker setup in the project root:
 - `Dockerfile` — Minimal `node:24-alpine` image running as non-root `USER node`.
 - `docker-compose.yaml` — Portable base (Linux/macOS/Windows): per-app `<app>-postgres` (`postgres:17-alpine`) and `<app>-redis` (`redis:7-alpine` with `--requirepass`) on a private `internal: true` network with **no host ports**, scoped mounts (`src:ro`, `.env:ro`, `package.json:ro`, named `miolo_node_modules`), `cap_drop: [ALL]`, `no-new-privileges:true`, and healthchecks.
 - `docker-compose.dev.yaml` — Dev override: publishes HTTP (`8001`), Vite HMR (`7001`), and debugger (`9230`), mounts `src/` writable (for `lint:fix`), mounts `biome.json`/`jsconfig.json`, and mounts `./db/sql:/docker-entrypoint-initdb.d:ro` on `postgres`.
-- `docker-compose.prod.yaml` — Linux production server override: mounts `/var/ipsum`, `/var/lib/GeoIP:ro`, `/var/log/afialapis`, `/etc/localtime:ro`, `/etc/timezone:ro`, and attaches the app container to external `afialapis-app-network` (for NGINX).
+- `docker-compose.prod.yaml` — Linux production server override: runs `npx miolo start` directly under `init: true` (so containers auto-restart after VPS/Docker reboots and stream logs to `docker compose logs`), mounts `/var/ipsum`, `/var/lib/GeoIP:ro`, `/var/log/afialapis`, `/etc/localtime:ro`, `/etc/timezone:ro`, and attaches the app container to external `afialapis-app-network` (for NGINX).
 - `run.sh` — Unified runner (`./run.sh <action> [docker|local] [dev|prod] [container]`, defaulting to `docker`). Calls `npx miolo ...` / `npx biome ...` directly (never `npm run ...`), runs Docker preflight checks, auto-initializes empty dev databases from `db/sql/*.sql`, and installs container deps automatically.
 
 ### db/
